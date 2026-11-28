@@ -27,19 +27,88 @@ function testRemoteAgentInfoScopedToSession() {
     invalidateRemoteAgentClient: () => {}
   });
 
-  const forA = transport.getRemoteAgentInfoForSession('sess-a');
+  const forA = transport.getRemoteAgentInfoForScope({ sessionId: 'sess-a' });
   if (!forA || forA.workspaceRoot !== '/proj-a') {
     throw new Error('sess-a should match gateway /proj-a');
   }
-  const forB = transport.getRemoteAgentInfoForSession('sess-b');
+  const forB = transport.getRemoteAgentInfoForScope({ sessionId: 'sess-b' });
   if (forB != null) {
     throw new Error('sess-b path mismatch should not reuse gateway');
   }
-  const forLocal = transport.getRemoteAgentInfoForSession('sess-local');
+  const forLocal = transport.getRemoteAgentInfoForScope({ sessionId: 'sess-local' });
   if (forLocal != null) {
     throw new Error('local session should not get remote gateway info');
   }
   console.log('ok session remote agent info scoping');
+}
+
+/**
+ * 声明根 = 本次调用的作用域根（2026-11-28）。
+ *
+ * 现场：SSH 会话跑在副本 `<repo>/.dieyun/worktrees/<id>/main`，知识归纳却要写
+ * `<repo>/.dieyun/memory.md`（项目记忆必须落仓库根）。旧实现在这里回落到「激活会话」，
+ * 于是隧道声明副本根，daemon 用副本根的白名单拒掉仓库根路径 ——
+ * `已放弃本次写入（.dieyun/memory.md）：路径不在白名单内`。
+ */
+function testDeclaredRootFollowsCallScope() {
+  const calls = [];
+  const transport = createSessionRemoteTransport({
+    localGateway: {
+      activeSessionId: 'sess-wt',
+      getSessionWorkspaceTarget: () => ({
+        kind: 'ssh',
+        host: 'h1',
+        port: 22,
+        username: 'u',
+        remotePath: '/repo/.dieyun/worktrees/sess-wt/main'
+      })
+    },
+    sshPool: null,
+    remoteGatewayPool: {
+      getInfoForWorkspace: (t) => {
+        calls.push(['forWorkspace', t.remotePath]);
+        return { key: `/sock#${t.remotePath}`, socketPath: '/sock', workspaceRoot: t.remotePath };
+      },
+      getInfoForTarget: (t) => {
+        calls.push(['forTarget', t.remotePath]);
+        return { key: `/sock#${t.remotePath}`, socketPath: '/sock', workspaceRoot: t.remotePath };
+      }
+    },
+    sshFacade: null,
+    sshCredentialsStore: null,
+    tryAutoReconnectSsh: null,
+    buildRemoteGatewayPackContext: async () => ({}),
+    invalidateRemoteAgentClient: () => {}
+  });
+
+  // 登录着的会话在副本里，这次调用要的是仓库根 → 必须按调用根声明，不许回落会话
+  const info = transport.getRemoteAgentInfoForScope({
+    target: { kind: 'ssh', host: 'h1', port: 22, username: 'u', remotePath: '/repo' },
+    sessionId: 'sess-wt'
+  });
+  if (!info || info.workspaceRoot !== '/repo') {
+    throw new Error(`声明根应为调用作用域 /repo，实际 ${info && info.workspaceRoot}`);
+  }
+  if (calls.some(([kind]) => kind === 'forTarget')) {
+    throw new Error('有调用作用域时不许再回落会话绑定');
+  }
+
+  // 本地作用域：这次调用没有远端通道
+  calls.length = 0;
+  const local = transport.getRemoteAgentInfoForScope({ target: { kind: 'local', path: 'C:/tmp' } });
+  if (local != null) throw new Error('本地作用域不该拿到远端连接');
+  if (calls.length) throw new Error('本地作用域不该问远端池');
+
+  // 完全没有作用域（工具外的后台调用）：沿用会话绑定这条老路
+  calls.length = 0;
+  const bySession = transport.getRemoteAgentInfoForScope({});
+  if (!bySession || !String(bySession.workspaceRoot).startsWith('/repo/.dieyun/worktrees/')) {
+    throw new Error('没有作用域时应沿用会话绑定');
+  }
+  if (!calls.some(([kind]) => kind === 'forTarget')) {
+    throw new Error('没有作用域时应走 getInfoForTarget');
+  }
+  console.log('ok declared root follows call scope');
 }
 
 function testRemoteLeaseKeepsTransportOnLocalSwitch() {
@@ -307,9 +376,9 @@ async function testParallelSameHostDifferentPathLeases() {
       isActiveForTarget: () => true,
       ensureForTarget: async (t) => {
         gatewaysEnsured.push(t.remotePath);
-        return transport.getRemoteAgentInfoForSession(
-          t.remotePath === '/proj-a' ? 'sess-a' : 'sess-b'
-        );
+        return transport.getRemoteAgentInfoForScope({
+          sessionId: t.remotePath === '/proj-a' ? 'sess-a' : 'sess-b'
+        });
       },
       releaseForTarget: () => {}
     },
@@ -323,8 +392,8 @@ async function testParallelSameHostDifferentPathLeases() {
   await transport.setSessionRemoteLease('sess-a', true, targetA);
   await transport.setSessionRemoteLease('sess-b', true, targetB);
 
-  const infoA = transport.getRemoteAgentInfoForSession('sess-a');
-  const infoB = transport.getRemoteAgentInfoForSession('sess-b');
+  const infoA = transport.getRemoteAgentInfoForScope({ sessionId: 'sess-a' });
+  const infoB = transport.getRemoteAgentInfoForScope({ sessionId: 'sess-b' });
   if (!infoA || infoA.workspaceRoot !== '/proj-a') {
     throw new Error('sess-a should resolve /proj-a gateway');
   }
@@ -588,6 +657,7 @@ async function testViewEnsureIsDedupedWhileInFlight() {
 
 async function main() {
   testRemoteAgentInfoScopedToSession();
+  testDeclaredRootFollowsCallScope();
   await testRemoteLeaseKeepsTransportOnLocalSwitch();
   await testKeepSshViewOnLocalSwitchWithoutLease();
   await testSameHostPathChangeDoesNotDropSsh();

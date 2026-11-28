@@ -109,7 +109,7 @@ function summarizeLineDiff(beforeText, afterText) {
  *   ssh?: ReturnType<import('../ssh/session-manager').createSshSessionManager> | null
  *   getWorkspaceTarget?: () => import('../workspace/target').WorkspaceTarget | null
  *   isSshWorkspaceConnected?: () => boolean
- *   getRemoteAgentInfo?: (sessionId?: string) => { url: string, token: string } | null
+ *   getRemoteAgentInfo?: (scope?: { target?: object | null, sessionId?: string | null }) => object | null
  *   turnUndo?: ReturnType<import('../undo/turn-undo-service').createTurnUndoService> | null
  *   userDataPath?: string
  *   rustCore?: ReturnType<import('../core-bridge').createCoreBridge> | null
@@ -966,16 +966,27 @@ function createRpcHandlers(ctx) {
     return { runWorkspaceRoot: runWorkspaceRoot || null, sessionId: sessionId || null };
   }
 
+  /**
+   * 远端 Agent 连接 = **本次调用作用域**的那台机器、那个根。
+   *
+   * 这里曾经只把 `callSid` 传给宿主，宿主再回落到「当前激活会话」——于是「哪条连接替这次调用
+   * 作保」取决于前台开着哪个会话：后台知识归纳写 `<repo>/.dieyun/memory.md` 时，隧道声明的
+   * 可能是会话副本根，daemon 用副本根的白名单拒掉仓库根路径（`路径不在白名单内` → 写入放弃）；
+   * 激活会话是本地会话时又回落 SFTP，同一件事两个答案。
+   *
+   * 现在把 `resolveCallWorkspaceTarget()`（路径解析用的那一份作用域）一并交出去，让
+   * `hello{workspace}` 的声明根与「这次调用要写的根」是同一个来源。拿不到作用域
+   * （工具外的后台调用）时才允许宿主按会话绑定取。
+   */
   function getRemoteAgentInfo() {
-    const callSid = getActiveCallSessionId();
-    if (typeof ctx.getRemoteAgentInfo === 'function') {
-      try {
-        return ctx.getRemoteAgentInfo(callSid || undefined);
-      } catch {
-        return null;
-      }
+    if (typeof ctx.getRemoteAgentInfo !== 'function') return null;
+    const target = resolveCallWorkspaceTarget();
+    try {
+      return ctx.getRemoteAgentInfo({ target, sessionId: getActiveCallSessionId() });
+    } catch {
+      // 宿主 provider 抛错时不让它变成「静默写本机」（见 docs/CODE-CLEANLINESS-REVIEW single-source-6）
+      return null;
     }
-    return null;
   }
 
   function parseClassicGrepLines(stdout, limit, ctx = {}) {

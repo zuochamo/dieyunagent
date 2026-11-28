@@ -107,7 +107,8 @@ worktree 隔离之后（每会话独立 DB）这个函数只在「清理孤儿�
 - `applyConfigure` 重配置失败不清 `started`（`remote-index-core.js:295-304`）→ core 带旧配置继续跑且不再 configure；与首配失败路径（`:250-265`）语义不一致。
 - ~~glibc 预检在 spawn **之前**（`linux-elf-compat.js:82-91`）：Alpine/musl 或无 `ldd` 时直接判不兼容，不给二进制一次运行机会；且 `maxGlibcInBuffer` 全文件扫字面量可能造假高版本。~~ → **已删（P3）**：整套运行时预检（`linux-elf-compat.js`、`hostGlibcVersion`、`index.ping.incompatible`）消失，改成产物侧硬约束 `assertCoreGlibcTarget()`：远端 core 用 `cargo zigbuild --target …gnu.2.17` 构建，打包时精确解析 `.gnu.version_r`（只认 libc 家族），高于 2.17 直接打包失败（见 §12）。
 - 打包完整性只验 `node_modules/ws/package.json` 存在（`remote-pack-layout.js:64`），且 hash 由同一份清单算 → 新增 require 忘加清单时 hash 不变、不重传、远端 require 才崩。
-- 内部钩子暴露成 RPC：`__warmupRemoteIndex` / `__disposeRemoteIndex` 挂在 handlers 表上（`minimal-gateway-host.js:408/419/563`），分发无前缀白名单。
+- ~~**远端 `fs.*` 的「连接声明根」只按会话取**~~ → **已修（2026-11-28）**：连接声明的根改成**本次调用的作用域根**（`remote-gateway-pool.getInfoForWorkspace`，由 `gateway/rpc.js:getRemoteAgentInfo` 从 `resolveCallWorkspaceTarget()` 取；拿不到作用域才回落会话绑定）。原文症状：SSH 会话跑在副本 `<repo>/.dieyun/worktrees/<id>/main`，项目记忆必须落 `<repo>/.dieyun/memory.md`，而隧道按「激活会话」声明副本根 → daemon 用副本根的白名单拒掉仓库根路径，`fs.write_file` 的撤回快照读不到原文 → `已放弃本次写入（.dieyun/memory.md）：路径不在白名单内`；激活会话恰好是本地会话时又回落 SFTP 成功——同一操作两个答案。
+- ~~内部钩子暴露成 RPC：`__warmupRemoteIndex` / `__disposeRemoteIndex` 挂在 handlers 表上~~ → `__warmupRemoteIndex` **已删**（「建会话就预热索引 core」= 每多一个被声明的根就多一份常驻 core + `<根>/.dieyun/index.sqlite`，2026-11-28 收口「声明根 = 调用作用域根」时一并去掉；索引由首次 `index.*` 调用自己 `_ensureStarted`）。仍留着 `__disposeRemoteIndex`（宿主自己在关会话时调）。
 - index/graph 方法不校验 `workspaceRoot` 白名单（`remote-index-core.js:341-347`；Rust 侧 `assert_allowed_path` 只被 fs_ops 用）→ 持 token 者可让远端 core 索引/检索任意目录。本地 gateway 同一形状（共享缺陷）。
 - 远端 worktree 永不回收：全仓无 `worktree remove/prune`（本地有 `pruneRunBranches`）。会话攒多了 `~/repo/.dieyun/worktrees/` 会长草。
 - 隧道关闭不销毁已接受的 socket（`tunnel.js:49-58,200-209`）；两套隧道实现并存（`remote-gateway-manager.js:721-732` 自建 vs `port-forward-manager.js:31-56`）。
@@ -350,6 +351,7 @@ known_hosts 按**实际地址**（`HostName`）记账，别名只是入口 —�
 | 单例 | **socket 文件自己就是锁**：能 connect 上 = 已有 daemon（`exit 42`）；`ENOENT/ECONNREFUSED` = 陈旧文件，删掉重绑；并发抢绑 → `EADDRINUSE`（同样 42） | `minimal-gateway-host.js` 的 `_startSocket()` |
 | 身份 | **没有 token**：AF_UNIX + 0700/0600 就是边界，只有同一个 uid 能连 | 同上 |
 | 多 workspace | 一个 daemon，**一条 WS 连接 = 一个 workspace**；同根连接复用同一份 handlers（索引 core / LSP 池不重复建） | `sessions` Map + `getHandlers()` |
+| 取哪条连接 | 声明的根 = **本次调用的作用域根**（同主机 socket + `hello{workspace}` 换成调用根）；拿不到作用域才按会话绑定 | `remote-gateway-pool.getInfoForWorkspace` → `gateway/rpc.js:getRemoteAgentInfo` |
 | 日志 | 每主机一份 `~/.dieyun/remote-agent/logs/agent.log` | `remoteLogPathFor(home)` |
 | 复用判据 | 能不能从**这条 SSH 连接**开出通道（`probeAgentSocket`） | `isAliveNow()` |
 | 切工作区 | 不杀 daemon（同主机别的 workspace 还连着） | `stopForTarget(..., { killRemote: false })` |

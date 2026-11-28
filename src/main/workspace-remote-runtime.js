@@ -103,6 +103,21 @@ function bootWorkspaceRemoteRuntime(deps) {
   });
 
   const sshCredentialsStore = createSshCredentialsStore({ safeStorage, userDataPath });
+  /** @type {ReturnType<typeof createSessionRemoteTransport> | null} */
+  let sessionRemoteTransport = null;
+  /**
+   * 远端 Agent 连接的取法：**声明根 = 本次调用的作用域根**（见 `session-remote-transport`）。
+   * `scope.target` 是调用作用域里解析出来的 workspace target（本地/ssh），没给则沿用会话绑定。
+   */
+  const remoteAgentInfoForScope = (scope) => {
+    if (sessionRemoteTransport) return sessionRemoteTransport.getRemoteAgentInfoForScope(scope);
+    const target = scope && scope.target;
+    if (target && target.kind === 'ssh') {
+      return remoteGatewayPool.getInfoForWorkspace(target);
+    }
+    if (target) return null; // 本地作用域：这次调用没有远端通道
+    return remoteGatewayRuntime.getActiveRemoteGatewayInfo();
+  };
   const localGateway = new LocalGateway({
     userDataPath,
     readableDir,
@@ -112,7 +127,7 @@ function bootWorkspaceRemoteRuntime(deps) {
     appVersion,
     appRoot,
     ssh: null,
-    getRemoteAgentInfo: () => remoteGatewayRuntime.getActiveRemoteGatewayInfo()
+    getRemoteAgentInfo: remoteAgentInfoForScope
   });
   const sshSessionManager = sshConnectionPool.createFacade(() => localGateway.getEffectiveWorkspaceTarget());
   localGateway.setSshManager(sshSessionManager);
@@ -121,7 +136,6 @@ function bootWorkspaceRemoteRuntime(deps) {
   // 内置浏览器在 SSH 工作空间预览远端 localhost 时，由 Gateway 侧按需建转发
   localGateway.setPortForwardManager(portForwardManager);
 
-  let sessionRemoteTransport = null;
   try {
     localGateway.start();
     sessionRemoteTransport = createSessionRemoteTransport({
@@ -136,11 +150,7 @@ function bootWorkspaceRemoteRuntime(deps) {
       invalidateRemoteAgentClient,
       log: (m) => log.info(m)
     });
-    localGateway.setRemoteAgentInfoProvider((sessionId) =>
-      sessionRemoteTransport
-        ? sessionRemoteTransport.getRemoteAgentInfoForSession(sessionId)
-        : remoteGatewayRuntime.getActiveRemoteGatewayInfo()
-    );
+    localGateway.setRemoteAgentInfoProvider(remoteAgentInfoForScope);
     localGateway.setHealRemoteAgentTransport((healOpts) => sshReconnect.healRemoteAgentTransport(healOpts || {}));
     localGateway.setLeasedSessionIdsProvider(() =>
       sessionRemoteTransport ? sessionRemoteTransport.getLeasedSessionIds() : []

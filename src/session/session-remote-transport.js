@@ -70,17 +70,41 @@ function createSessionRemoteTransport(deps) {
     return false;
   }
 
-  function getRemoteAgentInfoForSession(sessionId) {
+  /**
+   * 远端 Agent 连接：**声明的根 = 本次调用的作用域根**（唯一来源）。
+   *
+   * 以前这里只看 `sessionId`（拿不到就拿 `localGateway.activeSessionId`），于是「哪条连接替这次
+   * 调用作保」取决于**前台恰好开着哪个会话**：后台的知识归纳在写 `<repo>/.dieyun/memory.md`
+   * 时，隧道可能声明的是会话副本根，daemon 用副本根的白名单拒掉仓库根的路径
+   * （症状：`路径不在白名单内` + `已放弃本次写入`）。同一件事还会因为「激活会话是本地会话 →
+   * 回落 SFTP」而时好时坏 —— 一个操作两个答案。
+   *
+   * 现在优先用调用作用域里的 ssh 目标（`{ target }`，由 `gateway/rpc.js:getRemoteAgentInfo`
+   * 从 `resolveCallWorkspaceTarget()` 取），只在**完全拿不到作用域**时才走会话绑定那条老路。
+   *
+   * @param {{ target?: object | null, sessionId?: string | null }} [scope]
+   *   `target` 有值且是 ssh = 本次调用的远端根；有值但不是 ssh = 本地作用域（这次调用没有远端通道）；
+   *   没给 `target` = 作用域未知（工具外的后台调用），沿用会话绑定。
+   * @returns {object | null}
+   */
+  function getRemoteAgentInfoForScope(scope) {
+    const scoped = scope && typeof scope === 'object' ? scope : {};
+    if (scoped.target) {
+      // 作用域已指明机器与根：不许再回落到「激活会话」—— 那正是本函数要消除的第二来源。
+      if (!isRemoteTarget(scoped.target)) return null;
+      return deps.remoteGatewayPool ? deps.remoteGatewayPool.getInfoForWorkspace(scoped.target) : null;
+    }
+
     const sid =
-      sessionId != null && String(sessionId).trim()
-        ? String(sessionId).trim()
+      scoped.sessionId != null && String(scoped.sessionId).trim()
+        ? String(scoped.sessionId).trim()
         : deps.localGateway?.activeSessionId
           ? String(deps.localGateway.activeSessionId)
           : null;
     if (!sid || !deps.localGateway) return null;
 
     const target = deps.localGateway.getSessionWorkspaceTarget(sid);
-    if (!target || target.kind !== 'ssh') {
+    if (!isRemoteTarget(target)) {
       return null;
     }
 
@@ -419,7 +443,7 @@ function createSessionRemoteTransport(deps) {
   }
 
   return {
-    getRemoteAgentInfoForSession,
+    getRemoteAgentInfoForScope,
     applySessionRemoteTransport,
     setSessionRemoteLease,
     anyRemoteLeaseHeld,

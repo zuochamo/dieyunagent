@@ -105,7 +105,9 @@ function uniqueResolvedRoots(roots) {
  * @property {string} [sandboxModeOverride] 只本次进程生效的沙箱档位（不落盘；headless `--sandbox` 用）
  * @property {ReturnType<import('../browser/service').createBrowserService> | null} [browser]
  * @property {ReturnType<import('../ssh/session-manager').createSshSessionManager> | null} [ssh]
- * @property {(sessionId?: string) => { url: string, token: string } | null} [getRemoteAgentInfo]
+ * @property {(scope?: { target?: object | null, sessionId?: string | null }) => object | null} [getRemoteAgentInfo]
+ *   远端 Agent 连接：`scope.target` 是**本次调用的作用域目标**，声明的根必须等于它的 remotePath
+ *   （见 `ssh/remote-gateway-pool.getInfoForWorkspace`）；`scope` 完全没给才允许沿用会话绑定。
  */
 
 class LocalGateway {
@@ -895,7 +897,7 @@ class LocalGateway {
       getSshManagerForTarget: (target) => this.getSshManagerForTarget(target),
       isSshTargetConnected: (target) => this._sshConnectedForTarget(target),
       isSshWorkspaceConnected: () => this._sshConnectedForTarget(),
-      getRemoteAgentInfo: (sessionId) => this.getRemoteAgentInfo(sessionId),
+      getRemoteAgentInfo: (scope) => this.getRemoteAgentInfo(scope),
       healRemoteAgentTransport: this.healRemoteAgentTransport
         ? (opts) => this.healRemoteAgentTransport(opts)
         : null,

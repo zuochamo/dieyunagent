@@ -386,23 +386,17 @@ function createRemoteGatewayHandlers(workspaceRoot, opts = {}) {
   indexCore = new RemoteIndexCoreHost({ workspaceRoot: root, packRoot, log });
   Object.assign(handlers, createRemoteIndexCoreHandlers(indexCore));
 
-  let warmupTimer = null;
-  handlers.__warmupRemoteIndex = () => {
-    if (warmupTimer || !indexCore) return;
-    warmupTimer = setTimeout(() => {
-      warmupTimer = null;
-      if (!indexCore) return;
-      indexCore.start().catch((err) => {
-        log(`remote index warmup failed: ${err && err.message ? err.message : err}`);
-      });
-    }, 800);
-  };
-
+  /**
+   * 索引 core **按需启动**（`index.configure` / `index.*` 自己会 `_ensureStarted`），
+   * 这里不再「建会话就预热」。
+   *
+   * 为什么删掉预热：daemon 的一个会话 = 一条连接声明的根，而 fs 调用现在会按**本次调用的
+   * 作用域根**另开一条连接（仓库根 vs 会话副本根是两条）。若建会话即预热，只为写一个
+   * `.dieyun/memory.md` 连上来的仓库根也会 spawn 一份 dieyun-core 并落一份
+   * `<仓库>/.dieyun/index.sqlite`（19–38MB），常驻到 daemon 退出。
+   * 冷启动代价落在首次索引调用上，而那一路本来就有 `waitRemoteIndexCoreReady` 的等待预算。
+   */
   handlers.__disposeRemoteIndex = () => {
-    if (warmupTimer) {
-      clearTimeout(warmupTimer);
-      warmupTimer = null;
-    }
     if (graphIncTimer) {
       clearTimeout(graphIncTimer);
       graphIncTimer = null;
@@ -463,16 +457,11 @@ class MinimalRemoteGatewayHost {
     const root = path.resolve(String(workspaceRoot || this.defaultWorkspaceRoot || '/'));
     const hit = this.sessions.get(root);
     if (hit) return hit;
+    // 建会话只建 handlers（含懒启动的索引 core）：索引 core 由首次 `index.*` 调用自己拉起，
+    // 见本文件上方 `__disposeRemoteIndex` 之前的说明（不为「只写文件的根」付一份常驻 core）。
     const handlers = createRemoteGatewayHandlers(root, { packRoot: this.packRoot, log: this.log });
     const session = { root, handlers };
     this.sessions.set(root, session);
-    if (typeof handlers.__warmupRemoteIndex === 'function') {
-      try {
-        handlers.__warmupRemoteIndex();
-      } catch {
-        // 预热失败不影响后续按需启动
-      }
-    }
     return session;
   }
 

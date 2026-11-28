@@ -8,10 +8,13 @@ const { sshGatewayKey, sshTargetKey, normalizeRemotePath } = require('../workspa
  * 也不再需要端口分配：同主机的多个槽位探测到已有 daemon 就直接复用，
  * workspace 由每条 WS 连接的 `hello{workspace}` 决定。
  *
- * @param {{ log?: (msg: string) => void }} opts
+ * @param {{ log?: (msg: string) => void, createManager?: typeof createRemoteGatewayManager }} opts
  */
 function createRemoteGatewayPool(opts = {}) {
   const log = opts.log || (() => {});
+  // 单测注入点：不必真起 SSH / 部署包就能验「声明根」的派发
+  const newManager =
+    typeof opts.createManager === 'function' ? opts.createManager : createRemoteGatewayManager;
   /** @type {Map<string, { manager: ReturnType<createRemoteGatewayManager>, targetKey: string, refCount: number }>} */
   const entries = new Map();
 
@@ -24,6 +27,48 @@ function createRemoteGatewayPool(opts = {}) {
     const entry = getEntryForTarget(target);
     if (!entry || !entry.manager.isActive()) return null;
     return entry.manager.getInfo();
+  }
+
+  /**
+   * 「这台机器上、声明**这个根**的那条连接」—— 远端 fs / 后台调用取连接的**唯一入口**。
+   *
+   * 为什么不能直接用 `getInfoForTarget`（= 会话绑定/槽位那个根）：远端 daemon 的可用根是
+   * **按连接的 `hello{workspace}` 派生**的（声明根 + `$HOME` + `/tmp`，见
+   * `gateway/path-policy.remoteAllowedRoots`）。而「本次调用要写的根」不一定等于「会话绑定的根」：
+   * SSH 会话跑在副本 `<repo>/.dieyun/worktrees/<id>/main` 里，项目记忆却必须落 `<repo>/.dieyun/`
+   * （副本会被回收，写进去就丢，见 `workspace/target.projectWorkspacePath`）。把这次写发到会话那条
+   * 连接上，daemon 会用副本根的白名单拒掉它 —— 症状是 `路径不在白名单内`、写入被放弃，
+   * 也就是 2026-11-28 那条 `[dieyun:memory] memory add failed: 写入前的原文读取失败…`。
+   *
+   * daemon 是每主机一个 socket、一条连接声明一个根，所以这里只做一件事：找同主机任意一条
+   * **活着**的槽拿到 socket/openChannel，把声明根换成本次调用要的根。三件事不许做：
+   * 换主机、换 SSH 登录、在没有活槽时编一个 info —— 拿不到就返回 null，调用方按 SFTP 兜底。
+   *
+   * @param {import('../workspace/target').SshWorkspaceTarget} target 本次调用的作用域目标
+   * @returns {object | null}
+   */
+  function getInfoForWorkspace(target) {
+    const tKey = sshTargetKey(target);
+    if (!tKey) return null;
+    const want = normalizeRemotePath((target && target.remotePath) || '/');
+    const exact = getEntryForTarget(target);
+    const rows = exact ? [exact, ...entries.values()] : [...entries.values()];
+    for (const entry of rows) {
+      if (!entry || entry.targetKey !== tKey) continue;
+      if (!entry.manager.isActive()) continue;
+      const info = entry.manager.getInfo();
+      if (!info || !info.socketPath) continue;
+      // 声明的根正好就是要的根：原样交出去（缓存 key 也不用重新拼）
+      if (normalizeRemotePath(info.workspaceRoot) === want) return info;
+      return {
+        ...info,
+        // key 必须带上本次声明的根：同一个 socket 上「一条连接 = 一个 workspace」，
+        // 缺了它会和会话那条连接的缓存条目撞在一起（见 remote-agent-client 的 clientCache）
+        key: `${info.socketPath}#${want}`,
+        workspaceRoot: want
+      };
+    }
+    return null;
   }
 
   function getStatusForTarget(target) {
@@ -46,7 +91,7 @@ function createRemoteGatewayPool(opts = {}) {
     let entry = entries.get(gKey);
     if (!entry) {
       entry = {
-        manager: createRemoteGatewayManager({ log }),
+        manager: newManager({ log }),
         targetKey: tKey,
         refCount: 0
       };
@@ -145,6 +190,7 @@ function createRemoteGatewayPool(opts = {}) {
     ensureForTarget,
     releaseForTarget,
     getInfoForTarget,
+    getInfoForWorkspace,
     getStatusForTarget,
     stopForTarget,
     stopForEndpoint,
