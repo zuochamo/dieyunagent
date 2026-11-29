@@ -237,6 +237,14 @@ powershell -File scripts/agent-bootstrap.ps1 -BuildCore   # 含 dieyun-core 构�
 | [`docs/HEADLESS-MODE-PLAN.md`](docs/HEADLESS-MODE-PLAN.md) | 无界面运行（终端 REPL / 一次性 run / 浏览器 Web）：headless 装配、`main-turn-runner` 单一来源、safeStorage 替身、退出码与单实例边界、tgz + deb 分发与冷启动闸门（**P0–P5 已实施**） |
 | [`docs/HEADLESS.md`](docs/HEADLESS.md) | 无界面运行**安装与运维手册**：deb / tarball 安装、env 文件 / 密钥 / model-settings、参数与退出码、systemd、安全、排障表、升级回滚 |
 | [`docs/AGENT-SELF-CONTROL-PLAN.md`](docs/AGENT-SELF-CONTROL-PLAN.md) | 模型对「自己」的控制面：能力事实块 / `agent_inspect` / `agent_capability` 申请闭环 / 改动回执 / 计划可改可停 / 自主配额 / 工作空间候选（**S1–S6 已实施**；含负向清单与未纳入项） |
+| [`docs/DEFENSIVE-CODE-AUDIT-2026-11-21.md`](docs/DEFENSIVE-CODE-AUDIT-2026-11-21.md) | 防御性代码审计（当前工作树口径）：68 条（P0 1 / P1 12 / P2 36 / P3 19），按 5 个根因归类（装配探测被吞 / 吞错返默认值 / 同一判定两份实现 / 兜底默认值把上游 bug 变正常 / 重试长在错的层），每条带 `file:line` 与减法方案（**要加降级 / 兜底 / 重试 / 开关前先读**） |
+| [`docs/MODULE-CHAOS-REVIEW.md`](docs/MODULE-CHAOS-REVIEW.md) | 全仓混乱度审查：真正「极端混乱」的只有两个模块（工具层三件套 / Renderer 当 Agent 账本写者）+ 分层越界清单 + 刻意不做的裁定（`src/renderer/README.md` 四条防回流规矩的出处） |
+| [`docs/REDUNDANCY-REVIEW-2026-11-03.md`](docs/REDUNDANCY-REVIEW-2026-11-03.md) | 全局冗余设计审查：A 真冗余 / B 数字与文案 / C 伪冗余清单，核心结论是「同一语义在不同层各写一遍」而非复制粘贴函数（后两轮审查把它当既有结论引用） |
+| [`docs/SESSION-GOAL-PLAN.md`](docs/SESSION-GOAL-PLAN.md) | 会话级目标（**P2 全部已实施**）：目标对象 / 工具 / 每轮注入 / 侧栏「目标」页 / 续跑接线与停止；口径是事实驱动、不许伪造用户消息 |
+| [`docs/SSH-INDEX-COLD-START-PLAN.md`](docs/SSH-INDEX-COLD-START-PLAN.md) | SSH 会话索引「永远创建中」的根因与修法（每会话冷库 / 每轮重新发起 / 建不完）+ 跨 worktree 向量缓存（`index/vector_cache.rs`）与读池改造；向量缓存为什么存在看这篇 |
+| [`docs/TOOL-VALIDATE-DUALRUN.md`](docs/TOOL-VALIDATE-DUALRUN.md) | **自动生成**（`npm run report:tool-validators`）：手写校验 vs schema 生成的双跑一致性报告（当前 62/62 一致），回答「schema 到底能表达多少校验」 |
+| [`docs/TOOL-VALIDATE-INVENTORY.md`](docs/TOOL-VALIDATE-INVENTORY.md) | **自动生成**（`npm run inventory:tool-validate`）：`tool-validate.js` 的盘点口径与数字（口径写在脚本里，重跑即复现） |
+| [`docs/archive/README.md`](docs/archive/README.md) | 归档规则：什么该进 `docs/archive/`、什么必须留在 `docs/`（被代码 / 测试 / 台账引用的设计记录不归档） |
 
 ---
 
