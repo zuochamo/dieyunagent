@@ -335,10 +335,7 @@ async function refreshWorkspaceMenuItemsOnce() {
   const st = (stRes.status === 'fulfilled' && stRes.value) || { connected: false };
   const isSsh = !!(ws && ws.kind === 'ssh');
   const sshLinked = !!(st.connected && isSsh);
-  const showReconnect = isSsh && !st.connected;
   updateSshPanelVisibility(ws);
-  const el = (action) => document.querySelector(`[data-ws-action="${action}"]`);
-  if (el('ssh-reconnect')) el('ssh-reconnect').hidden = !showReconnect;
   updateSshPanelInfo(ws, st);
   // 远端三块互不等待：任何一块慢（甚至超时）都不能让另外两块跟着空白
   await Promise.allSettled([
@@ -922,10 +919,13 @@ function openSshConnectModal(opts) {
   resetSshHostKeyConfirm();
   workspaceMenuState.skipDirPickerAfterConnect = !!(opts && opts.reconnectOnly);
   setSshConnectLoading(false);
-  loadSshProfileIntoForm(opts && opts.workspace).catch(() => {});
+  // 把「资料填好了」这个时机交出去：面板「重连」回落时要等表单一填好就直接发请求，
+  // 不然会在 host 还是空的时候提交（required 校验直接挡掉）。
+  const profileFilled = loadSshProfileIntoForm(opts && opts.workspace).catch(() => {});
   showOverlay('ssh-connect-overlay', true);
   const host = $('ssh-connect-host');
   if (host) host.focus();
+  return profileFilled;
 }
 
 function closeSshConnectModal(opts = {}) {
@@ -1333,6 +1333,74 @@ async function confirmRemoteDir() {
   }
 }
 
+/** 重连失败原因 → 弹窗里那一句人话（「没凭据」和「连不上」要分开说） */
+function describeSshReconnectFailure(r) {
+  const reason = String((r && r.reason) || '');
+  if (reason === 'no_saved_credentials' || reason === 'no_auth_method') {
+    return '没有可用的已保存登录凭据，请在此填写密码（或选择私钥）后连接';
+  }
+  if (reason === 'missing_services') return 'SSH 服务未就绪，请重新连接';
+  if (reason === 'not_ssh_workspace') return '当前工作空间不是 SSH 远程';
+  return (r && r.error) || '重连失败，请确认主机与凭据后重试';
+}
+
+/**
+ * 面板「重连」：一次点击、不弹窗、不输密码 —— 用**已保存的凭据**直接重拨。
+ *
+ * 参数不在 Renderer 里拼：走 Main 的 `ssh:auto-reconnect` → `tryReconnectCurrentSshWorkspace`
+ * → `connect-payload`，与手动连接、断线自愈、agent 轮前自愈是同一个装配点；否则会出现
+ * 「面板点得通、自愈连不上」或反过来。
+ *
+ * 只有「没有可用的已保存凭据」或连接本身失败时才回落到连接弹窗，并把原因写进弹窗错误行 ——
+ * 那一类必须由人补一次密码，弹窗是唯一入口，不是兜底层。
+ */
+async function reconnectSshFromPanel() {
+  let ws = null;
+  try {
+    if (wsApi.getWorkspace) ws = await wsApi.getWorkspace();
+  } catch {
+    // ignore
+  }
+  if (!ws || ws.kind !== 'ssh') return;
+  const btn = $('ssh-panel-reconnect');
+  // 网页替身没有这条 IPC（也就没有 SSH 会话）：回落「弹窗里手点连接」
+  if (!wsApi.sshAutoReconnect) {
+    openSshConnectModal({ workspace: ws, reconnectOnly: true });
+    return;
+  }
+  if (btn) btn.disabled = true;
+  let r = null;
+  try {
+    r = await wsApi.sshAutoReconnect();
+  } catch (err) {
+    r = { ok: false, error: (err && err.message) || String(err) };
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+  if (r && r.ok) {
+    const who = ws.ssh
+      ? `${ws.ssh.username || ''}@${String(ws.ssh.host || '')}`.replace(/^@/, '')
+      : '';
+    // already：本来就连着（重拨没有意义）；reconnected：刚接上。两种都给一句回执，否则点了像没反应
+    showAgentToast(r.reconnected ? 'SSH 已重连' : 'SSH 已连接', who, { variant: 'info' });
+    await refreshWorkspaceMenuItems();
+    return;
+  }
+  const reason = String((r && r.reason) || '');
+  const profileFilled = openSshConnectModal({ workspace: ws, reconnectOnly: true });
+  setSshError('ssh-connect-error', describeSshReconnectFailure(r));
+  // 缺凭据：必须人填密码，光标直接落在密码框
+  if (reason === 'no_saved_credentials' || reason === 'no_auth_method') {
+    const pass = $('ssh-connect-password');
+    if (pass) pass.focus();
+    return;
+  }
+  // 其它失败（主机一时不通 / 传输抖动 / 服务刚起）：把这一次连接直接发出去。
+  // 用户点的是「重连」，不该再要求他点第二下「连接」——成功就照常收尾关窗，失败就在弹窗里报错。
+  await profileFilled;
+  await submitSshConnect(null);
+}
+
 async function handleWorkspaceMenuAction(action) {
   setWorkspaceMenuOpen(false);
   if (action === 'local') {
@@ -1345,16 +1413,6 @@ async function handleWorkspaceMenuAction(action) {
   }
   if (action === 'ssh') {
     openSshConnectModal({});
-    return;
-  }
-  if (action === 'ssh-reconnect') {
-    let ws = null;
-    try {
-      if (wsApi.getWorkspace) ws = await wsApi.getWorkspace();
-    } catch {
-      // ignore
-    }
-    openSshConnectModal({ workspace: ws, reconnectOnly: true });
     return;
   }
   if (action === 'remote-gateway-retry') {
@@ -1410,6 +1468,15 @@ function initWorkspacePicker() {
   if (sshPanelRefresh) {
     sshPanelRefresh.addEventListener('click', () => {
       refreshWorkspaceMenuItems().catch((err) => console.warn(err));
+    });
+  }
+
+  // 「重连」在面板标题栏（刷新左边）：一键用已保存凭据重拨，不弹窗、不输密码；
+  // 只有没凭据 / 连不上时才回落到 SSH 连接弹窗（见 reconnectSshFromPanel）。
+  const sshPanelReconnect = $('ssh-panel-reconnect');
+  if (sshPanelReconnect) {
+    sshPanelReconnect.addEventListener('click', () => {
+      reconnectSshFromPanel().catch((err) => console.warn(err));
     });
   }
 

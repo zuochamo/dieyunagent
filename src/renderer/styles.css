@@ -4688,9 +4688,11 @@ table.msg-md-table tbody tr:last-child td {
   padding: 0 14px;
 }
 
+/* SSH 连接弹窗：两列字段 + 页脚，按「表单为主角」给足宽度（520px 时私钥行与口令挤成一团）。
+   高度交给内容：指纹确认那一步会把字段整组隐藏，写死 min-height 会剩一大片空白。 */
 .settings-dialog.ssh-connect-dialog {
-  width: min(520px, calc(100vw - 40px));
-  min-height: 380px;
+  width: min(720px, calc(100vw - 48px));
+  min-height: 0;
 }
 
 .settings-dialog.ssh-remote-dir-dialog {
@@ -4722,8 +4724,19 @@ table.msg-md-table tbody tr:last-child td {
 }
 
 .settings-dialog.ssh-connect-dialog .settings-main-body {
-  padding: 22px 28px 28px;
+  padding: 26px 32px 30px;
   overflow-y: auto;
+}
+
+/* 弹窗放大后标题/头栏同步放大；远程目录弹窗保持原尺寸，只共用上面的栅格口径 */
+.settings-dialog.ssh-connect-dialog .settings-main-head {
+  padding: 0 52px 0 28px;
+  min-height: 52px;
+}
+
+.settings-dialog.ssh-connect-dialog .settings-main-title {
+  font-size: 19px;
+  padding: 0;
 }
 
 .settings-dialog.ssh-remote-dir-dialog .settings-main-body {
@@ -4739,29 +4752,32 @@ table.msg-md-table tbody tr:last-child td {
   color: var(--text-dim);
 }
 
+/*
+ * 表单是两列栅格（左宽右窄），不再用「一行一个 flex 容器」：
+ * 主机 / 用户名 / 私钥文件对齐左列，端口 / 密码 / 私钥口令对齐右列，逐行上下沿齐平。
+ * 纵向节奏只由 row-gap 给，隐藏项（错误提示 / 指纹确认 / 页脚）不会再空出一行。
+ */
 .ssh-connect-form {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 2.6fr) minmax(0, 1fr);
+  column-gap: 20px;
+  row-gap: 18px;
+  align-items: start;
 }
 
-.ssh-connect-row {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 12px;
+/* 非字段块（勾选行 / 提示 / 指纹确认 / 页脚）通栏 */
+.ssh-connect-form > :not(.field) {
+  grid-column: 1 / -1;
 }
 
-.ssh-connect-row .field {
-  margin-bottom: 0;
+/* grid/flex 会覆盖 UA 的 [hidden]：不显式压掉就会留下一条空行（见 .automation-schedule-extras） */
+.ssh-connect-form > [hidden],
+.ssh-connect-form #ssh-connect-encrypt-hint[hidden] {
+  display: none;
+}
+
+.ssh-connect-form .field {
   min-width: 0;
-}
-
-.ssh-field-host,
-.ssh-field-user,
-.ssh-field-pass,
-.ssh-field-key,
-.ssh-field-key-pass {
-  flex: 1 1 0;
 }
 
 .ssh-key-path-row {
@@ -4774,25 +4790,44 @@ table.msg-md-table tbody tr:last-child td {
   min-width: 0;
 }
 
-.ssh-field-port {
-  flex: 0 0 96px;
-  width: 96px;
-}
-
 .ssh-connect-form .field-label {
   display: block;
-  margin-bottom: 6px;
-  font-size: 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
   color: var(--text-dim);
+}
+
+/* 弹窗内的输入与按钮比设置页大一号（放大是为了「看得清、点得准」） */
+.ssh-connect-form .field input[type='text'],
+.ssh-connect-form .field input[type='password'],
+.ssh-connect-form .field input[type='number'] {
+  padding: 12px 14px;
+  font-size: 14px;
+}
+
+.ssh-connect-form .ghost-btn,
+.ssh-connect-form .primary-btn {
+  font-size: 14px;
+  padding: 11px 18px;
+}
+
+.ssh-connect-form .ssh-connect-actions .ghost-btn,
+.ssh-connect-form .ssh-connect-actions .primary-btn {
+  min-width: 96px;
+}
+
+.ssh-connect-form .ssh-agent-row {
+  margin-top: 2px;
 }
 
 .ssh-connect-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-top: 16px;
-  padding-top: 4px;
+  gap: 12px;
+  margin-top: 4px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
   flex-wrap: nowrap;
 }
 
@@ -4850,6 +4885,17 @@ table.msg-md-table tbody tr:last-child td {
   color: var(--danger, #c0392b);
 }
 
+/* 错误行与加密提示靠 `hidden` 显隐（`setSshError` 只切 hidden），不走 `.save-hint.show` 的淡入；
+   不在这里把 opacity 掀开就会继承 base 的 0 —— 报错永远看不见。底色同理：
+   `.save-hint` 的绿色比 `.ssh-connect-error` 后声明，不压一层就整行变绿。 */
+.ssh-connect-form .save-hint {
+  opacity: 1;
+}
+
+.ssh-connect-form .ssh-connect-error {
+  color: var(--danger, #c0392b);
+}
+
 .ssh-host-key-confirm {
   margin: 12px 0 0;
   padding: 12px;
@@ -4896,7 +4942,8 @@ table.msg-md-table tbody tr:last-child td {
   background: var(--surface-1, rgba(0, 0, 0, 0.06));
 }
 
-.ssh-connect-form.is-awaiting-host-key .ssh-connect-row,
+.ssh-connect-form.is-awaiting-host-key .field,
+.ssh-connect-form.is-awaiting-host-key .ssh-agent-row,
 .ssh-connect-form.is-awaiting-host-key .ssh-connect-footer,
 .ssh-connect-form.is-awaiting-host-key #ssh-connect-encrypt-hint {
   display: none;

@@ -473,6 +473,7 @@
                       <span class="side-panel-pane-title">SSH 远程</span>
                       <span class="side-panel-pane-meta" id="ssh-panel-meta">未连接</span>
                     </div>
+                    <button type="button" class="ghost-btn side-panel-pane-action" id="ssh-panel-reconnect" title="重新连接（沿用已保存的连接参数）">重连</button>
                     <button type="button" class="ghost-btn side-panel-pane-action" id="ssh-panel-refresh" title="刷新远程状态">刷新</button>
                   </div>
                   <div class="context-stats-panel agent-scroll" id="ssh-panel-stats">
@@ -481,9 +482,6 @@
                       <div class="context-stats-row"><span>状态</span><span id="ssh-panel-conn">未连接</span></div>
                       <div class="context-stats-row"><span>主机</span><span id="ssh-panel-host">—</span></div>
                       <div class="context-stats-row"><span>远程目录</span><span id="ssh-panel-dir">—</span></div>
-                      <div class="ssh-panel-actions">
-                        <button type="button" class="ghost-btn" data-ws-action="ssh-reconnect" hidden>重新连接</button>
-                      </div>
                     </section>
                     <section class="context-stats-section">
                       <h4 class="context-stats-section-title">远程索引 Agent</h4>
@@ -1220,42 +1218,35 @@
             </div>
           </header>
           <div class="settings-main-body">
-            <p class="field-hint">支持 ssh-agent、私钥、密码三种登录方式；主机可填 <code>~/.ssh/config</code> 里的 Host 别名（HostName / User / Port / IdentityFile / ProxyJump 会自动生效）。勾选「记住登录」后下次启动可自动重连。新连接会断开已有 SSH 会话。</p>
             <form id="ssh-connect-form" class="ssh-connect-form">
-              <div class="ssh-connect-row">
-                <label class="field ssh-field-host">
-                  <span class="field-label">主机</span>
-                  <input type="text" id="ssh-connect-host" required autocomplete="off" spellcheck="false" placeholder="别名或 192.168.1.10" />
-                </label>
-                <label class="field ssh-field-port">
-                  <span class="field-label">端口</span>
-                  <input type="number" id="ssh-connect-port" value="22" min="1" max="65535" />
-                </label>
-              </div>
-              <div class="ssh-connect-row">
-                <label class="field ssh-field-user">
-                  <span class="field-label">用户名</span>
-                  <input type="text" id="ssh-connect-user" autocomplete="username" spellcheck="false" placeholder="留空则取 ssh config 的 User" />
-                </label>
-                <label class="field ssh-field-pass">
-                  <span class="field-label">密码</span>
-                  <input type="password" id="ssh-connect-password" autocomplete="current-password" />
-                </label>
-              </div>
-              <div class="ssh-connect-row">
-                <label class="field ssh-field-key">
-                  <span class="field-label">私钥文件</span>
-                  <div class="ssh-key-path-row">
-                    <input type="text" id="ssh-connect-key-path" readonly spellcheck="false" placeholder="可选，留空则用 ssh-agent / config 的 IdentityFile" />
-                    <button type="button" class="ghost-btn" id="ssh-connect-pick-key">浏览…</button>
-                  </div>
-                </label>
-                <label class="field ssh-field-key-pass">
-                  <span class="field-label">私钥口令</span>
-                  <input type="password" id="ssh-connect-key-passphrase" autocomplete="off" placeholder="可选" />
-                </label>
-              </div>
-              <label class="ssh-remember-row">
+              <label class="field ssh-field-host">
+                <span class="field-label">主机</span>
+                <input type="text" id="ssh-connect-host" required autocomplete="off" spellcheck="false" placeholder="别名或 192.168.1.10" />
+              </label>
+              <label class="field ssh-field-port">
+                <span class="field-label">端口</span>
+                <input type="number" id="ssh-connect-port" value="22" min="1" max="65535" />
+              </label>
+              <label class="field ssh-field-user">
+                <span class="field-label">用户名</span>
+                <input type="text" id="ssh-connect-user" autocomplete="username" spellcheck="false" placeholder="留空则取 ssh config 的 User" />
+              </label>
+              <label class="field ssh-field-pass">
+                <span class="field-label">密码</span>
+                <input type="password" id="ssh-connect-password" autocomplete="current-password" />
+              </label>
+              <label class="field ssh-field-key">
+                <span class="field-label">私钥文件</span>
+                <div class="ssh-key-path-row">
+                  <input type="text" id="ssh-connect-key-path" readonly spellcheck="false" placeholder="可选，留空则用 ssh-agent / config 的 IdentityFile" />
+                  <button type="button" class="ghost-btn" id="ssh-connect-pick-key">浏览…</button>
+                </div>
+              </label>
+              <label class="field ssh-field-key-pass">
+                <span class="field-label">私钥口令</span>
+                <input type="password" id="ssh-connect-key-passphrase" autocomplete="off" placeholder="可选" />
+              </label>
+              <label class="ssh-remember-row ssh-agent-row">
                 <input type="checkbox" id="ssh-connect-use-agent" />
                 <span>使用 ssh-agent 免密登录（不填密码与私钥时默认尝试）</span>
               </label>
