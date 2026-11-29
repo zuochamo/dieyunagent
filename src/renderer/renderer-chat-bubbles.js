@@ -1,4 +1,4 @@
-/* global window, document, $, escapeHtml, settings, gwState, gatewayCall, tracePrefs, trackArtifactsFromTrace, clearArtifacts, renderArtifactsList, refreshContextProgress, scheduleContextProgressRefresh, getTextModelId, revokeAttachmentPreview, renderAttachmentChips, tryDetectResumeCheckpoint, showAgentToast, rollbackTurnFiles, prepareTurnForWithdraw, invalidateWorkspaceArtifacts, initMermaidRender, getCurrentUndoTurnId, AGENT_RUN_EVENT_TYPES, createAgentRunEvent, normalizeAgentRunEvent, agentRunEventFromTrace, applyAgentRunEventToLive, cloneTrace, resetActiveRunContextUiState, isActiveSessionSwitch, currentSessionId, maybeSaveRunningTraceCheckpoint, beginArtifactsUiBatch, endArtifactsUiBatch, splitPersistedAssistantTrace, parseTraceFromPersisted, unpackAssistantMeta, packMessageMeta, unpackMessageMeta, forceArtifactsUiRefreshAfterBatch, getAgentLimits, getSessionChangeRowsForAgent, renderChangesPane, collapseChatThinkingTraces, scrollChatToBottom, renderAssistantBubbleContent, dismissToolActivityFloat, initToolActivityFloat, maybeLoadOlderChatMessages, saveSessionMessageCache, getSessionCacheHasMore, getComposerQueue, chatAutoFollow, chatList, followChatStreamGrowth, isChatNearBottom, isSessionMessageCacheStale, loadChatFromGateway, finishAgentPrepPhase, sessionActiveRuns, stopChatFollowSettle */
+/* global window, document, $, escapeHtml, settings, gwState, gatewayCall, withSessionRpcScope, tracePrefs, trackArtifactsFromTrace, clearArtifacts, renderArtifactsList, refreshContextProgress, scheduleContextProgressRefresh, getTextModelId, revokeAttachmentPreview, renderAttachmentChips, tryDetectResumeCheckpoint, showAgentToast, rollbackTurnFiles, prepareTurnForWithdraw, invalidateWorkspaceArtifacts, initMermaidRender, getCurrentUndoTurnId, AGENT_RUN_EVENT_TYPES, createAgentRunEvent, normalizeAgentRunEvent, agentRunEventFromTrace, applyAgentRunEventToLive, cloneTrace, resetActiveRunContextUiState, isActiveSessionSwitch, currentSessionId, maybeSaveRunningTraceCheckpoint, beginArtifactsUiBatch, endArtifactsUiBatch, splitPersistedAssistantTrace, parseTraceFromPersisted, unpackAssistantMeta, packMessageMeta, unpackMessageMeta, forceArtifactsUiRefreshAfterBatch, getAgentLimits, getSessionChangeRowsForAgent, renderChangesPane, collapseChatThinkingTraces, scrollChatToBottom, renderAssistantBubbleContent, dismissToolActivityFloat, initToolActivityFloat, maybeLoadOlderChatMessages, saveSessionMessageCache, getSessionCacheHasMore, getComposerQueue, chatAutoFollow, chatList, followChatStreamGrowth, isChatNearBottom, isSessionMessageCacheStale, loadChatFromGateway, finishAgentPrepPhase, sessionActiveRuns, stopChatFollowSettle */
 'use strict';
 
 function focusChatInput() {
@@ -228,6 +228,77 @@ function attachmentReadPath(att) {
   return String(att.absolutePath || att.workspaceRelative || att.path || '').trim();
 }
 
+/**
+ * 历史图片的读取参数。
+ *
+ * **要带会话作用域**，且用既有唯一实现 `withSessionRpcScope`（`renderer-gateway.js`：
+ * sessionId + 该会话的工作区根），不在渲染层再拼一份。
+ *
+ * 为什么非带不可：附件落在「发送时那个工作区的 `.dieyun/attachments/`」里（SSH 会话就是它
+ * 自己那份 worktree）。不带作用域时 Gateway 只能按**当前视图工作区**解析路径 —— 在 A 会话里
+ * 看 B 会话的历史图、或重启后视图工作区还没切回来时，远端白名单会拒掉另一份 worktree 的路径，
+ * 界面就只剩一句「图片读取失败」。
+ */
+function chatImageReadParams(att, sessionId, maxBytes) {
+  return withSessionRpcScope(
+    {
+      filePath: attachmentReadPath(att),
+      encoding: 'base64',
+      maxBytes
+    },
+    sessionId
+  );
+}
+
+/**
+ * 「等通道就绪再试一次」的失败码：远端没连上 / 会话作用域解析不出来 / Gateway 还没起。
+ *
+ * 为什么不当成终态：这些都不是「这张图没了」，而是「读它的那条通道还没就绪」。历史图片在
+ * 窗口刚起来就渲染，而 SSH 会话 + 远端 Agent 要晚几秒才连上（本机实测启动后约 3~4s），
+ * 一次性读会把「还没连上」显示成「图片读取失败」—— 这正是「有时候重启后图片读取失败」。
+ * 等的是 `gateway:ssh-reconnected` 这一个事实，不做轮询、不做退避。
+ */
+const CHAT_IMAGE_TRANSIENT_CODES = new Set([
+  'SSH_NOT_CONNECTED',
+  'REMOTE_TARGET_UNRESOLVED',
+  'GATEWAY_UNAVAILABLE'
+]);
+
+function isTransientChatImageError(err) {
+  const code = err && err.code ? String(err.code) : '';
+  return CHAT_IMAGE_TRANSIENT_CODES.has(code);
+}
+
+/** 等通道就绪的图片：img → { statusEl, att }。重连事件到达后各试一次，然后出队。 */
+const pendingChatImageReads = new Map();
+let chatImageRetryWired = false;
+
+function retryPendingChatImageReads() {
+  const items = [...pendingChatImageReads.entries()];
+  pendingChatImageReads.clear();
+  for (const [img, ctx] of items) {
+    if (!img || !img.isConnected) continue;
+    void hydrateChatImageAttachment(img, ctx.statusEl, ctx.att);
+  }
+}
+
+function wireChatImageRetry() {
+  if (chatImageRetryWired) return;
+  const api = typeof window !== 'undefined' ? window.diecloud : null;
+  if (!api || typeof api.onGatewaySshReconnected !== 'function') return;
+  chatImageRetryWired = true;
+  api.onGatewaySshReconnected(() => retryPendingChatImageReads());
+}
+
+function queuePendingChatImageRead(img, statusEl, att) {
+  // 先剪掉已经离场的节点：否则一次运行里翻过的会话会一直挂在表上
+  for (const node of pendingChatImageReads.keys()) {
+    if (!node.isConnected) pendingChatImageReads.delete(node);
+  }
+  pendingChatImageReads.set(img, { statusEl, att });
+  wireChatImageRetry();
+}
+
 function normalizeChatBase64(base64) {
   const raw = String(base64 || '').trim();
   if (!raw) return '';
@@ -261,16 +332,18 @@ async function hydrateChatImageAttachment(img, statusEl, att) {
     return;
   }
   const filePath = attachmentReadPath(att);
-  if (!gwState.authed || !filePath || typeof gatewayCall !== 'function') {
+  // `gwState.authed` 不再当门槛：`gatewayCall` 自己会等本地 Gateway 就绪
+  // （`ensureLocalGatewayReady`），在渲染层再判一次只会多出一个「图片待读取」的死角。
+  if (!filePath || typeof gatewayCall !== 'function') {
     if (statusEl) statusEl.textContent = '图片待读取';
     return;
   }
   try {
-    const r = await gatewayCall('fs.read_file', {
-      filePath,
-      encoding: 'base64',
-      maxBytes: chatImagePreviewMaxBytes()
-    });
+    const sid = typeof currentSessionId !== 'undefined' ? currentSessionId : '';
+    const r = await gatewayCall(
+      'fs.read_file',
+      chatImageReadParams(att, sid, chatImagePreviewMaxBytes())
+    );
     if (!img.isConnected) return;
     if (r && r.truncated) {
       if (statusEl) statusEl.textContent = '图片过大，未预览';
@@ -284,8 +357,21 @@ async function hydrateChatImageAttachment(img, statusEl, att) {
     img.src = `data:${chatImageMime(att)};base64,${base64}`;
     img.hidden = false;
     if (statusEl) statusEl.textContent = chatAttachmentName(att);
-  } catch {
+  } catch (err) {
+    if (!img.isConnected) return;
+    if (isTransientChatImageError(err)) {
+      // 通道就绪后自动补上（见 wireChatImageRetry），别把「还没连上」说成「读不出来」
+      if (statusEl) statusEl.textContent = '等待远端连接，连上后自动显示';
+      queuePendingChatImageRead(img, statusEl, att);
+      return;
+    }
     if (statusEl) statusEl.textContent = '图片读取失败';
+    // 失败原因不许只留在界面上的一句文案里：下次排查要能直接看到到底是哪条路径、什么错
+    console.warn('[chat-image] 读取失败', {
+      code: (err && err.code) || '',
+      message: String((err && err.message) || err),
+      path: filePath
+    });
   }
 }
 
