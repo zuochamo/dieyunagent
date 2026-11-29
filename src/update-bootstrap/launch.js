@@ -24,7 +24,8 @@ function writeLaunchLog(message) {
 /**
  * 下载完成后启动 NSIS 安装向导：先弹出 WinForms 进度窗，再等待主进程退出并拉起 NSIS。
  *
- * @param {{ installerPath: string, version?: string, fromVersion?: string, installDir?: string }} opts
+ * @param {{ installerPath: string, version?: string, fromVersion?: string, installDir?: string,
+ *   theme?: 'light'|'dark' }} opts `theme` = 界面当前主题（宿主问渲染层要，见 app-updater）
  */
 function launchUpdateBootstrap(opts) {
   const installerPath = opts && opts.installerPath ? String(opts.installerPath) : '';
@@ -51,7 +52,8 @@ function launchUpdateBootstrap(opts) {
     bootstrapPid: parentPid,
     targetExeName,
     targetVersion: opts.version || '',
-    fromVersion: opts.fromVersion || ''
+    fromVersion: opts.fromVersion || '',
+    theme: opts.theme
   });
 
   fs.writeFileSync(psPath, `\ufeff${psScript}`, 'utf8');
@@ -72,8 +74,19 @@ function launchUpdateBootstrap(opts) {
     windowsHide: true,
     cwd: os.tmpdir()
   });
+  // spawn 失败（找不到 explorer.exe / 临时目录不可用）是**异步** error 事件：没人监听就变成
+  // 未捕获异常，主进程当场崩；而崩溃前 800ms 我们就要退出，用户看到的是「更新后应用消失」。
+  child.on('error', (err) => {
+    writeLaunchLog(`guided update launch error: ${err && (err.message || String(err))}`);
+  });
+  // 同一件事的同步判据：真的拉起来了才有 pid。没有就如实抛出去，让调用方退回 quitAndInstall，
+  // 而不是先关掉应用。
+  if (!child.pid) {
+    writeLaunchLog('guided update launch failed: no pid');
+    throw new Error('无法启动更新引导程序（explorer.exe）');
+  }
   child.unref();
-  writeLaunchLog(`guided update launched WinForms runner pid=${child.pid || 'unknown'}`);
+  writeLaunchLog(`guided update launched WinForms runner pid=${child.pid}`);
 
   return PROGRESS_FILE;
 }

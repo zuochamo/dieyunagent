@@ -83,11 +83,6 @@ if exist "%MOBILE_SRC%\mobile-latest.json" (
       echo   OK %%~nxA
     )
   )
-  if exist "D:\opencode\dieyunagent\assets\icon.png" (
-    copy /Y "D:\opencode\dieyunagent\assets\icon.png" "%DST%\dieyun-mobile-icon.png"
-    if errorlevel 1 goto :copy_fail
-    echo   OK dieyun-mobile-icon.png
-  )
 ) else (
   echo [WARN] Mobile update manifest not found: %MOBILE_SRC%\mobile-latest.json
   echo        Run mobile-app\android\build-manual.ps1 to generate mobile APK update files.

@@ -10,16 +10,35 @@ const {
   relaunchInCleanTree
 } = require('./linux-deb-install');
 
+/**
+ * 统一 feed 目录根的写法（generic provider 要「目录」语义，末尾带 `/`）。
+ *
+ * 空值一律返回 `''`：以前的实现把空串补成 `'/'`，于是「只配了备用源」或
+ * 「把 primaryUrl 显式置空」的客户端每次启动都先拿 `/`（本机根）当更新源撞一次、
+ * 必然失败后再切备用源 —— 日志与界面每次都先闪一遍错误，且这条假源永远排在真源前面。
+ * 没有配置就是没有：交给调用方跳过检查。
+ *
+ * @param {string} url
+ * @returns {string}
+ */
 function normalizeUpdateFeedUrl(url) {
   const u = String(url || '').trim();
+  if (!u) return '';
   return u.endsWith('/') ? u : u + '/';
 }
 
+/**
+ * 候选更新源（内网优先，备用源在后）。空值不参与候选，所以「一个都没配」返回空数组。
+ * @param {string} primaryUrl
+ * @param {string} fallbackUrl
+ * @returns {string[]}
+ */
 function getUpdateFeedCandidates(primaryUrl, fallbackUrl) {
-  const primary = normalizeUpdateFeedUrl(primaryUrl);
-  const fallback = normalizeUpdateFeedUrl(fallbackUrl);
-  const list = [primary];
-  if (fallback && fallback !== primary) list.push(fallback);
+  const list = [];
+  for (const raw of [primaryUrl, fallbackUrl]) {
+    const url = normalizeUpdateFeedUrl(raw);
+    if (url && !list.includes(url)) list.push(url);
+  }
   return list;
 }
 
@@ -62,9 +81,11 @@ function createAppUpdater(deps) {
     return getUpdateFeedCandidates(c.UPDATE_URL, c.UPDATE_URL_FALLBACK);
   }
 
+  /** 当前生效的更新源；没有配置任何源时返回 `''`（此时不检查、不下载）。 */
   function getActiveUpdateFeedUrl() {
     const feeds = candidates();
-    return feeds[Math.min(activeUpdateFeedIndex, feeds.length - 1)] || feeds[0];
+    if (!feeds.length) return '';
+    return feeds[Math.min(activeUpdateFeedIndex, feeds.length - 1)];
   }
 
   function switchToFallbackUpdateFeed() {
@@ -115,14 +136,30 @@ function createAppUpdater(deps) {
     }
   }
 
+  /**
+   * 状态快照只保留**当前阶段有的**字段。
+   *
+   * 以前用上一份快照打底（为了让 UI 不必每次都给全量），于是进入 `checking` / `idle` 时会把
+   * 上一轮的 `version` / `percent:100` / 失败详情一起带过去 —— 界面会把旧版本号说成新版本，
+   * 「已是最新版本」旁边还挂着上次的安装包路径。这几项只属于下载/就绪/失败态，换阶段就清掉。
+   */
+  const PHASE_BOUND_FIELDS = ['version', 'percent', 'transferred', 'total', 'manualCommand', 'installerPath'];
+
   function sendUpdateUiState(patch) {
-    lastAppUpdateState = {
+    const next = {
       currentVersion: app.getVersion(),
       ...(lastAppUpdateState || {}),
       ...patch,
       at: Date.now()
     };
-    broadcastAppUpdateState(lastAppUpdateState);
+    const phase = patch && patch.phase;
+    if (phase === 'checking' || phase === 'idle') {
+      for (const key of PHASE_BOUND_FIELDS) {
+        if (!patch || !(key in patch)) delete next[key];
+      }
+    }
+    lastAppUpdateState = next;
+    broadcastAppUpdateState(next);
   }
 
   function checkForUpdatesNow() {
@@ -130,6 +167,17 @@ function createAppUpdater(deps) {
       log.info('开发模式，跳过更新检查');
       return;
     }
+    if (!getActiveUpdateFeedUrl()) {
+      log.info('未配置更新源，跳过更新检查');
+      sendUpdateUiState({
+        phase: 'idle',
+        message: '未配置更新源（UPDATE_URL 或 deploy.json → updates）'
+      });
+      return;
+    }
+    // 新一轮检查开始，排队中的那次「失败重试」就作废 —— 否则定时/手动检查刚成功，
+    // 15 分钟前那次失败留下的重试计时器还会再撞一次同样的源。
+    clearUpdateRetryTimer();
     if (pendingUpdateInfo) {
       // 上次安装已经失败过：继续报同一个错（带手动安装命令），不要退回「已下载，可安装」
       // 把失败咽掉——那正是现场「一直更新失败但看不到原因」的形态。
@@ -162,13 +210,22 @@ function createAppUpdater(deps) {
     });
   }
 
+  /**
+   * 已下载安装包的真实文件路径。
+   *
+   * 必须先取 `downloadedUpdateHelper.file`：Linux 上 `autoUpdater.installerPath` 是
+   * `LinuxUpdater` 为**拼 shell 命令行**准备的转义串（空格 → `\ `、`\` → `\\`），
+   * 不是文件路径。拿它当路径再经 `shellSingleQuote` 包一层，dpkg 只会收到一个不存在的
+   * 名字（当前 `~/.cache/dieyunagent-updater/…` 恰好没有空格才一直没暴露 —— 那取决于
+   * `app-update.yml` 里有没有 `updaterCacheDirName`）。
+   */
   function getPendingInstallerPath() {
     try {
-      if (typeof autoUpdater.installerPath === 'string' && autoUpdater.installerPath) {
-        return autoUpdater.installerPath;
-      }
       if (autoUpdater.downloadedUpdateHelper && autoUpdater.downloadedUpdateHelper.file) {
         return autoUpdater.downloadedUpdateHelper.file;
+      }
+      if (typeof autoUpdater.installerPath === 'string' && autoUpdater.installerPath) {
+        return autoUpdater.installerPath;
       }
     } catch {
       // ignore
@@ -178,6 +235,11 @@ function createAppUpdater(deps) {
 
   function showRestartUpdateDialog(info) {
     pendingUpdateInfo = info || pendingUpdateInfo;
+    // 走到这里只有两种情况：刚下载完（`lastInstallError` 早就清了），或者用户自己点了
+    // 「检查更新」/「安装」。后者是对上一次失败的**重新尝试**，必须把旧失败记录清掉 ——
+    // 否则这次界面说「已下载，可安装」，20 分钟后的周期检查又按旧记录翻回那条错误，
+    // 两个来源互相打架，用户也永远不知道该信哪个。
+    lastInstallError = null;
     refreshTrayContextMenu();
     const ver = pendingUpdateInfo && pendingUpdateInfo.version ? pendingUpdateInfo.version : '';
     log.info('更新已下载', ver ? `v${ver}` : '', '，等待用户确认安装');
@@ -288,8 +350,50 @@ function createAppUpdater(deps) {
     }
   }
 
-  function installPendingUpdate() {
+  /**
+   * 升级窗（WinForms 独立窗口）的颜色跟随界面主题。
+   *
+   * 主题的唯一来源仍然在渲染层：`localStorage['diecloud.theme.v1']`，缺省浅色
+   * （见 `renderer/renderer-theme.js` / `renderer-theme-bootstrap.js`）。Main **不另存一份主题**，
+   * 只在拉起安装前问一次当前窗口；窗口不可用 / 读不出来就按应用缺省（浅色）。
+   */
+  const UI_THEME_READ_JS = "localStorage.getItem('diecloud.theme.v1') === 'dark' ? 'dark' : 'light'";
+  const UI_THEME_READ_TIMEOUT_MS = 1500;
+
+  /** 读一次某窗口的主题；失败或超时返回空串（调用方继续找下一个窗口） */
+  function readThemeFrom(wc) {
+    return new Promise((resolve) => {
+      if (!wc || wc.isDestroyed()) {
+        resolve('');
+        return;
+      }
+      const timer = setTimeout(() => resolve(''), UI_THEME_READ_TIMEOUT_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+      wc.executeJavaScript(UI_THEME_READ_JS, true).then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(typeof value === 'string' ? value : '');
+        },
+        () => {
+          clearTimeout(timer);
+          resolve('');
+        }
+      );
+    });
+  }
+
+  async function readUiTheme() {
+    for (const win of BrowserWindow.getAllWindows()) {
+      const theme = await readThemeFrom(win.isDestroyed() ? null : win.webContents);
+      if (theme === 'light' || theme === 'dark') return theme;
+    }
+    return 'light';
+  }
+
+  async function installPendingUpdate() {
     if (!pendingUpdateInfo) return false;
+    // 用户手动再装一次 = 重新尝试：旧失败记录先清掉（真的再失败会重新记一条）。
+    lastInstallError = null;
     if (process.platform === 'linux') {
       sendUpdateUiState({
         phase: 'installing',
@@ -304,6 +408,8 @@ function createAppUpdater(deps) {
       sendUpdateUiState({ phase: 'error', message: '找不到已下载的安装包' });
       return false;
     }
+    // 窗口按界面当前主题上色（纯黑 / 纯白）；必须在主窗口还活着的时候问
+    const theme = await readUiTheme();
     sendUpdateUiState({
       phase: 'installing',
       version: pendingUpdateInfo.version || null,
@@ -316,7 +422,8 @@ function createAppUpdater(deps) {
         installerPath,
         version: pendingUpdateInfo.version || '',
         fromVersion: app.getVersion(),
-        installDir: path.dirname(process.execPath)
+        installDir: path.dirname(process.execPath),
+        theme
       });
     } catch (err) {
       log.error('启动安装引导失败，尝试 quitAndInstall:', err && (err.message || err));
@@ -356,6 +463,11 @@ function createAppUpdater(deps) {
   }
 
   function setupAutoUpdater() {
+    if (!getActiveUpdateFeedUrl()) {
+      // 没有更新源就是没有：不注册事件、不排定时器、也不 setFeedURL。
+      log.info('未配置更新源，跳过自动更新检查');
+      return;
+    }
     autoUpdater.logger = log;
     autoUpdater.autoDownload = true;
     // Linux 上安装由 installOnLinux 自己负责（deb 走独立进程树提权）。留 true 的话退出时

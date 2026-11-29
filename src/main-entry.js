@@ -499,9 +499,7 @@ app.whenReady().then(async () => {
       '工位监控未配置（可选 SERVER_URL 或 ~/.dieyun/deploy.json → monitor.serverUrl，见 deploy.defaults.example.json）'
     );
   }
-  if (!CONFIG.UPDATE_URL && !CONFIG.UPDATE_URL_FALLBACK) {
-    log.info('更新源未配置（可选 UPDATE_URL / deploy.json → updates）');
-  }
+  // 「更新源未配置」由 appUpdater.setupAutoUpdater() 自己报一次（那才是决定跳不跳检查的地方）
 
   const userData = app.getPath('userData');
   activityStats.loadActivityStats();

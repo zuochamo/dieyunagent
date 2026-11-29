@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const DEB_PACKAGE = 'dieyun-headless';
 const { compareSemver } = require('../mcp/package-store');
@@ -90,19 +90,55 @@ function parseAptPolicy(stdout) {
 
 /**
  * 跑一条只读 apt 命令（不需要 root）。失败时返回 `{ error }`，不抛。
+ *
+ * **异步 spawn，不用 spawnSync**：服务器版是一个进程服务所有会话，同步等 apt 会把
+ * 事件循环（手机端 WS、Agent 轮次、Gateway RPC）一起冻住。`apt-get -s` 在本机拿锁、
+ * 读索引可以跑几秒，超时预算还是 20s —— 与 `src/main/linux-deb-install.js` 里
+ * 「提权必须异步，别冻主进程」是同一条原则。
+ *
  * @param {string} bin
  * @param {string[]} args
  * @param {number} [timeoutMs]
- * @returns {{ stdout?: string, stderr?: string, error?: string }}
+ * @returns {Promise<{ stdout?: string, stderr?: string, code?: number|null, error?: string }>}
  */
 function runApt(bin, args, timeoutMs = 20000) {
-  try {
-    const res = spawnSync(bin, args, { encoding: 'utf8', timeout: timeoutMs, env: APT_ENV });
-    if (res && res.error) return { error: res.error.message || String(res.error) };
-    return { stdout: String((res && res.stdout) || ''), stderr: String((res && res.stderr) || '') };
-  } catch (e) {
-    return { error: (e && e.message) || `无法执行 ${bin}` };
-  }
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timer = null;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(res);
+    };
+    let child;
+    try {
+      child = spawn(bin, args, { env: APT_ENV, windowsHide: true });
+    } catch (e) {
+      finish({ error: (e && e.message) || `无法执行 ${bin}` });
+      return;
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish({ stdout, stderr, error: `命令超时（${timeoutMs}ms）` });
+    }, timeoutMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    const collect = (chunk) => String(chunk);
+    child.stdout.on('data', (chunk) => {
+      stdout += collect(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += collect(chunk);
+    });
+    child.on('error', (e) => finish({ stdout, stderr, error: (e && e.message) || String(e) }));
+    child.on('close', (code) => finish({ stdout, stderr, code: typeof code === 'number' ? code : null }));
+  });
 }
 
 /**
@@ -453,11 +489,11 @@ function createDesktopTurn(deps) {
    *
    * 结论基于**上次 `apt update` 的索引**——不在这里顺手跑 `apt update`（那要 root）。
    *
-   * @returns {{ ok: boolean, currentVersion: string, upgradable: boolean, nextVersion: string, message: string, error?: string }}
+   * @returns {Promise<{ ok: boolean, currentVersion: string, upgradable: boolean, nextVersion: string, message: string, error?: string }>}
    */
-  function checkUpdateFromBrowser() {
+  async function checkUpdateFromBrowser() {
     const pkgVersion = String((require('../../package.json') || {}).version || '');
-    const sim = runApt('apt-get', ['-s', '-o', 'Debug::NoLocking=1', 'install', '--only-upgrade', DEB_PACKAGE]);
+    const sim = await runApt('apt-get', ['-s', '-o', 'Debug::NoLocking=1', 'install', '--only-upgrade', DEB_PACKAGE]);
     if (sim.error) {
       return {
         ok: false,
@@ -472,7 +508,7 @@ function createDesktopTurn(deps) {
     const stderr = String(sim.stderr || '');
     const parsed = parseAptUpgradeSimulation(stdout, DEB_PACKAGE);
     // 来源也读一次：`apt-cache policy` 只读、不需要 root
-    const policyRes = runApt('apt-cache', ['policy', DEB_PACKAGE], 15000);
+    const policyRes = await runApt('apt-cache', ['policy', DEB_PACKAGE], 15000);
     const policy = policyRes.error ? null : parseAptPolicy(policyRes.stdout);
     const current = parsed.currentVersion || (policy && policy.installed) || pkgVersion;
     const command = `sudo apt install ${DEB_PACKAGE}`;

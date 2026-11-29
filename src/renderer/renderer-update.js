@@ -202,7 +202,10 @@ async function refreshUpdateState() {
     const st = await updateApi.getUpdateState();
     if (!st) return;
     const phase = st.phase ? String(st.phase) : '';
-    if (st.pending && phase !== 'ready') {
+    // 只有「Main 还没报过任何阶段」时才把「已下载」翻译成 ready。
+    // 一旦它报过错（`phase:'error'`，典型是自动安装失败），这里必须原样显示 ——
+    // 否则打开「关于」看到的是「已下载，可以安装并重启」，失败原因与手动安装命令一起被盖掉。
+    if (st.pending && !phase) {
       applyAppUpdateState({ phase: 'ready', version: st.version, currentVersion: st.currentVersion, percent: 100 });
       return;
     }

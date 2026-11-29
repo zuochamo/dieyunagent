@@ -5,17 +5,76 @@ function psQuote(value) {
 }
 
 /**
+ * 升级窗配色（跟随界面主题）：深色 = 纯黑、浅色 = 纯白。
+ *
+ * 文字 / 进度轨道 / 失败色照抄主窗口 `src/renderer/styles.css` 的主题变量（--text / --text-dim /
+ * --text-mute / --surface-2 / --bg-elev-2 / --danger），进度条两端沿用同一渐变（深 #5ec8ff /
+ * 浅 #3d7eff）。主窗口换色时这里跟着改同一行 —— 这个窗口不另立一套色板。
+ *
+ * 两处**刻意偏离**，不是抄漏：
+ * - `bg` 用纯黑（深色 --bg 本来就是 #000）/ 纯白（浅色 --bg 是 #f0f2f7，这个独立小窗浮在桌面上，
+ *   纯白更干净）；原来的藏青底 #12151f 已去掉。
+ * - `border` 用实色：--border-subtle 是半透明，无边框窗在白桌面上靠它看不出边界。
+ */
+const UPDATE_WINDOW_PALETTES = {
+  dark: {
+    bg: '0, 0, 0',
+    border: '20, 20, 20',
+    barTrack: '33, 38, 45',
+    accent: '93, 200, 255',
+    textMain: '232, 232, 232',
+    textSub: '163, 163, 163',
+    textBody: '200, 200, 200',
+    textHint: '115, 115, 115',
+    danger: '239, 68, 68'
+  },
+  light: {
+    bg: '255, 255, 255',
+    // --border-subtle(rgba(0,0,0,.12) → 224) 在白桌面上基本看不见，这里加深一档换「看得出边界」
+    border: '200, 200, 200',
+    barTrack: '232, 235, 242',
+    accent: '61, 126, 255',
+    textMain: '17, 24, 39',
+    textSub: '55, 65, 81',
+    textBody: '55, 65, 81',
+    textHint: '107, 114, 128',
+    danger: '220, 38, 38'
+  }
+};
+
+/**
+ * 窗口尺寸的唯一来源：整窗按 UI_SCALE 等比放大（2026-11：480×268 → 放大 20%）。
+ * 控件位置、尺寸、字号、进度条宽度全部由下面的基准值算出来 —— 想再改大小只动 UI_SCALE。
+ */
+const UI_SCALE = 1.2;
+const BASE_WIN_W = 480;
+const BASE_WIN_H = 268;
+const BASE_MARGIN = 24;
+const px = (n) => Math.round(n * UI_SCALE);
+const pt = (n) => Math.round(n * UI_SCALE * 10) / 10;
+
+/**
  * 生成独立 PowerShell 安装脚本：等待引导进程退出后静默安装，并显示 WinForms 进度窗。
  */
 function buildInstallRunnerScript(opts) {
   const installerPath = opts.installerPath || '';
   const progressFile = opts.progressFile || '';
-  const installLogFile = progressFile.replace(/dieyun-update-progress\.json$/i, 'dieyun-install-runner.log');
+  // 日志与进度文件同目录、名字不同。以前靠 `progressFile.replace(/dieyun-update-progress\.json$/)`
+  // 推出来：没匹配上时得到**同一个路径**，于是 `Add-Content` 往进度 JSON 尾巴上追加日志行，
+  // 把「正在安装 xx%」读成解析失败。这里直接取同目录（保留原分隔符，与进度文件叫什么无关）。
+  const progressDir = progressFile.replace(/[^\\/]*$/, '');
+  const installLogFile = `${progressDir}dieyun-install-runner.log`;
   const bootstrapPid = Number(opts.bootstrapPid) || 0;
   const targetExeName = opts.targetExeName || 'dieyunagent.exe';
   const exeNameNoExt = targetExeName.replace(/\.exe$/i, '');
   const targetVersion = opts.targetVersion || '';
   const fromVersion = opts.fromVersion || '';
+  // 主题由宿主传进来（`app-updater.readUiTheme()` 问渲染层要）；没传就按深色底（历史视觉）
+  const palette = UPDATE_WINDOW_PALETTES[opts.theme === 'light' ? 'light' : 'dark'];
+  const winW = px(BASE_WIN_W);
+  const winH = px(BASE_WIN_H);
+  const margin = px(BASE_MARGIN);
+  const contentW = px(BASE_WIN_W - BASE_MARGIN * 2);
 
   return [
     '$ErrorActionPreference = "Stop"',
@@ -123,17 +182,20 @@ function buildInstallRunnerScript(opts) {
     '  })',
     '}',
     '',
-    '$bg = [System.Drawing.Color]::FromArgb(18, 21, 31)',
-    '$barTrack = [System.Drawing.Color]::FromArgb(40, 45, 60)',
-    '$accent = [System.Drawing.Color]::FromArgb(93, 200, 255)',
-    '$textMain = [System.Drawing.Color]::FromArgb(230, 232, 245)',
-    '$textSub = [System.Drawing.Color]::FromArgb(139, 147, 168)',
-    '$textBody = [System.Drawing.Color]::FromArgb(197, 202, 214)',
-    '$textHint = [System.Drawing.Color]::FromArgb(111, 119, 138)',
+    `$bg = [System.Drawing.Color]::FromArgb(${palette.bg})`,
+    `$barTrack = [System.Drawing.Color]::FromArgb(${palette.barTrack})`,
+    `$accent = [System.Drawing.Color]::FromArgb(${palette.accent})`,
+    `$textMain = [System.Drawing.Color]::FromArgb(${palette.textMain})`,
+    `$textSub = [System.Drawing.Color]::FromArgb(${palette.textSub})`,
+    `$textBody = [System.Drawing.Color]::FromArgb(${palette.textBody})`,
+    `$textHint = [System.Drawing.Color]::FromArgb(${palette.textHint})`,
+    `$danger = [System.Drawing.Color]::FromArgb(${palette.danger})`,
+    `$border = [System.Drawing.Color]::FromArgb(${palette.border})`,
+    `$barMax = ${contentW}`,
     '',
     '$form = New-Object System.Windows.Forms.Form',
     '$form.Text = "叠云 Agent 更新"',
-    '$form.Size = New-Object System.Drawing.Size(480, 268)',
+    `$form.Size = New-Object System.Drawing.Size(${winW}, ${winH})`,
     '$form.StartPosition = "CenterScreen"',
     '$form.FormBorderStyle = "None"',
     '$form.MaximizeBox = $false',
@@ -143,75 +205,87 @@ function buildInstallRunnerScript(opts) {
     '$form.ShowInTaskbar = $true',
     '',
     '$header = New-Object System.Windows.Forms.Panel',
-    '$header.Size = New-Object System.Drawing.Size(480, 40)',
-    '$header.Location = New-Object System.Drawing.Point(0, 0)',
+    // 顶栏缩进 1px：外框那圈 1px 描边画在 Form 自己身上，顶栏贴边会把它盖掉
+    `$header.Size = New-Object System.Drawing.Size(${winW - 2}, ${px(40)})`,
+    '$header.Location = New-Object System.Drawing.Point(1, 1)',
     '$header.BackColor = $bg',
     '',
     '$headerTitle = New-Object System.Windows.Forms.Label',
     '$headerTitle.AutoSize = $false',
-    '$headerTitle.Size = New-Object System.Drawing.Size(432, 24)',
-    '$headerTitle.Location = New-Object System.Drawing.Point(24, 10)',
+    `$headerTitle.Size = New-Object System.Drawing.Size(${contentW}, ${px(24)})`,
+    `$headerTitle.Location = New-Object System.Drawing.Point(${margin}, ${px(10)})`,
     '$headerTitle.ForeColor = $textSub',
-    '$headerTitle.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 9)',
+    `$headerTitle.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", ${pt(9)})`,
     '$headerTitle.Text = "叠云 Agent 更新"',
     '$header.BackColor = $bg',
     '$header.Controls.Add($headerTitle)',
     '',
     '$title = New-Object System.Windows.Forms.Label',
     '$title.AutoSize = $false',
-    '$title.Size = New-Object System.Drawing.Size(432, 28)',
-    '$title.Location = New-Object System.Drawing.Point(24, 52)',
+    `$title.Size = New-Object System.Drawing.Size(${contentW}, ${px(28)})`,
+    `$title.Location = New-Object System.Drawing.Point(${margin}, ${px(52)})`,
     '$title.ForeColor = $textMain',
-    '$title.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 12, [System.Drawing.FontStyle]::Bold)',
+    `$title.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", ${pt(12)}, [System.Drawing.FontStyle]::Bold)`,
     '$title.Text = "正在安装更新"',
     '',
     '$ver = New-Object System.Windows.Forms.Label',
     '$ver.AutoSize = $false',
-    '$ver.Size = New-Object System.Drawing.Size(432, 20)',
-    '$ver.Location = New-Object System.Drawing.Point(24, 82)',
+    `$ver.Size = New-Object System.Drawing.Size(${contentW}, ${px(20)})`,
+    `$ver.Location = New-Object System.Drawing.Point(${margin}, ${px(82)})`,
     '$ver.ForeColor = $textSub',
-    '$ver.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 9)',
+    `$ver.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", ${pt(9)})`,
     'if ($FromVersion -and $TargetVersion) { $ver.Text = "v$FromVersion -> v$TargetVersion" }',
     'elseif ($TargetVersion) { $ver.Text = "新版本 v$TargetVersion" }',
     '',
     '$msg = New-Object System.Windows.Forms.Label',
     '$msg.AutoSize = $false',
-    '$msg.Size = New-Object System.Drawing.Size(432, 40)',
-    '$msg.Location = New-Object System.Drawing.Point(24, 108)',
+    `$msg.Size = New-Object System.Drawing.Size(${contentW}, ${px(40)})`,
+    `$msg.Location = New-Object System.Drawing.Point(${margin}, ${px(108)})`,
     '$msg.ForeColor = $textBody',
-    '$msg.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 9)',
+    `$msg.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", ${pt(9)})`,
     '$msg.Text = "准备中..."',
     '',
     '$barBg = New-Object System.Windows.Forms.Panel',
-    '$barBg.Size = New-Object System.Drawing.Size(432, 10)',
-    '$barBg.Location = New-Object System.Drawing.Point(24, 158)',
+    `$barBg.Size = New-Object System.Drawing.Size(${contentW}, ${px(10)})`,
+    `$barBg.Location = New-Object System.Drawing.Point(${margin}, ${px(158)})`,
     '$barBg.BackColor = $barTrack',
     '',
     '$bar = New-Object System.Windows.Forms.Panel',
-    '$bar.Size = New-Object System.Drawing.Size(0, 10)',
+    `$bar.Size = New-Object System.Drawing.Size(0, ${px(10)})`,
     '$bar.Location = New-Object System.Drawing.Point(0, 0)',
     '$bar.BackColor = $accent',
     '$barBg.Controls.Add($bar)',
     '',
     '$pct = New-Object System.Windows.Forms.Label',
     '$pct.AutoSize = $false',
-    '$pct.Size = New-Object System.Drawing.Size(432, 20)',
-    '$pct.Location = New-Object System.Drawing.Point(24, 174)',
+    `$pct.Size = New-Object System.Drawing.Size(${contentW}, ${px(20)})`,
+    `$pct.Location = New-Object System.Drawing.Point(${margin}, ${px(174)})`,
     '$pct.ForeColor = $textSub',
-    '$pct.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 8.5)',
+    `$pct.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", ${pt(8.5)})`,
     '$pct.Text = "0%"',
     '',
     '$hint = New-Object System.Windows.Forms.Label',
     '$hint.AutoSize = $false',
-    '$hint.Size = New-Object System.Drawing.Size(432, 36)',
-    '$hint.Location = New-Object System.Drawing.Point(24, 198)',
+    `$hint.Size = New-Object System.Drawing.Size(${contentW}, ${px(36)})`,
+    `$hint.Location = New-Object System.Drawing.Point(${margin}, ${px(198)})`,
     '$hint.ForeColor = $textHint',
-    '$hint.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 8.5)',
+    `$hint.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", ${pt(8.5)})`,
     '$hint.Text = "安装过程中请勿关闭此窗口；文件列表请查看安装向导详情区。"',
     '',
     '$form.Controls.AddRange(@($header, $title, $ver, $msg, $barBg, $pct, $hint))',
     'Register-DragMove $header $form',
     'Register-DragMove $headerTitle $form',
+    '',
+    '# 无边框窗在白桌面上会「看不出边界」：四条 1px 面板拼成一圈描边',
+    '# （浅色 = --border-subtle 等效灰，深色 = 近黑）。顶栏已缩进 1px，与这圈线不重叠。',
+    `$edgeSpecs = @(@(0, 0, ${winW}, 1), @(0, ${winH - 1}, ${winW}, 1), @(0, 1, 1, ${winH - 2}), @(${winW - 1}, 1, 1, ${winH - 2}))`,
+    'foreach ($spec in $edgeSpecs) {',
+    '  $edge = New-Object System.Windows.Forms.Panel',
+    '  $edge.Location = New-Object System.Drawing.Point([int]$spec[0], [int]$spec[1])',
+    '  $edge.Size = New-Object System.Drawing.Size([int]$spec[2], [int]$spec[3])',
+    '  $edge.BackColor = $border',
+    '  $form.Controls.Add($edge)',
+    '}',
     '',
     '$script:State = "wait-bootstrap"',
     '$script:WaitTicks = 0',
@@ -266,7 +340,7 @@ function buildInstallRunnerScript(opts) {
     '      $p = [int]$file.percent',
     '      if ($p -lt 0) { $p = 0 }',
     '      if ($p -gt 100) { $p = 100 }',
-    '      $bar.Width = [int](432 * ($p / 100.0))',
+    '      $bar.Width = [int]($barMax * ($p / 100.0))',
     '      $pct.Text = "$p%"',
     '      if ($file.message) { $msg.Text = [string]$file.message }',
     '      if ($p -ge 100) {',
@@ -275,7 +349,7 @@ function buildInstallRunnerScript(opts) {
     '      }',
     '      if ($p -eq 0 -and $file.message -like "*失败*") {',
     '        $title.Text = "安装失败"',
-    '        $title.ForeColor = [System.Drawing.Color]::FromArgb(229, 115, 115)',
+    '        $title.ForeColor = $danger',
     '        $hint.Text = "请关闭此窗口后，手动运行安装包重试。"',
     '      }',
     '    }',
@@ -288,7 +362,7 @@ function buildInstallRunnerScript(opts) {
     '  } catch {',
     '    Set-Progress 0 $_.Exception.Message',
     '    $title.Text = "安装失败"',
-    '    $title.ForeColor = [System.Drawing.Color]::FromArgb(229, 115, 115)',
+    '    $title.ForeColor = $danger',
     '    $hint.Text = "请关闭此窗口后，手动运行安装包重试。"',
     '    $script:InstallExitCode = 98',
     '    $script:State = "failed"',

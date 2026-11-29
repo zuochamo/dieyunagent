@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * 将 electron-builder 在 dist/ 中生成的 generic 更新相关文件复制到 updates-published/。
- * 复制规则：latest*.yml、*.exe、*.blockmap、*.7z（与 NSIS/blockmap 相关），以及手机端 APK 更新文件。
+ *
+ * 复制规则与发布链一致（`publish-updates-to-y.bat` / `upload-updates-cos.mjs` 发什么，这里就同步什么）：
+ * `latest*.yml`、NSIS 安装包 / blockmap / 7z、Linux 的 deb / AppImage、手机端 APK 更新文件。
+ * 少了 deb 与 `latest-linux.yml` 这一对，本机就没法联调 Ubuntu 的自动更新（DebUpdater 只认这一对）。
  */
 import fs from 'fs';
 import path from 'path';
@@ -13,7 +16,7 @@ const dist = path.join(root, 'dist');
 const out = path.join(root, 'updates-published');
 const mobileDist = path.join(dist, 'mobile');
 
-const patterns = [/\.yml$/i, /\.yaml$/i, /\.exe$/i, /\.blockmap$/i, /\.7z$/i, /\.apk$/i];
+const patterns = [/\.yml$/i, /\.yaml$/i, /\.exe$/i, /\.blockmap$/i, /\.7z$/i, /\.deb$/i, /\.appimage$/i, /\.apk$/i];
 
 function shouldCopy(name) {
   if (name === 'builder-debug.yml' || name === 'builder-effective-config.yaml') return false;
