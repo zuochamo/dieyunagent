@@ -675,6 +675,9 @@ async function saveAliveSetup() {
  * 直接切窗口、点页签外的空白处都不会发 `change` —— 那一次输入就静默没了
  * （2026-11-15 实测：日志里连 `[alive] 唤醒轮工作区：` 都没出现过，说明请求从没发出去）。
  * 所以三个时机都指向同一个 save：输入停顿 / 失焦 / 回车；按钮与「选择…」也调同一个 save。
+ * 回车的语义按控件分：单行框（`input`）回车 = 存；**多行框（`textarea`，「设定」）回车 = 换行**，
+ * 只有 Ctrl/Cmd+Enter 才是存 —— 这段设定本来就是分行写的（人生目标 / 遇到人怎么反应…），
+ * 抢掉回车等于这个框写不了第二行。输入法组词中的回车也不能当「存」（那是在选字）。
  */
 function aliveSaveOnIdle(input, save) {
   if (!input) return;
@@ -697,6 +700,10 @@ function aliveSaveOnIdle(input, save) {
   });
   input.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter') return;
+    // 输入法组词时的回车是在选字，不是「要保存」
+    if (ev.isComposing || ev.keyCode === 229) return;
+    // 多行框回车 = 换行（见上面的注释）；只有 Ctrl/Cmd+Enter 才存
+    if (input.tagName === 'TEXTAREA' && !(ev.ctrlKey || ev.metaKey)) return;
     ev.preventDefault();
     flushTimer();
     save();
@@ -1525,7 +1532,8 @@ function initAliveSettingsPage() {
     }
   }
   // 「设定」页：一个框 + 保存（走同一条 `alive:set-option`）。
-  // 与根目录框同一个保存时机（`aliveSaveOnIdle`：输入停顿 / 失焦 / 回车），按钮也调同一个 save。
+  // 与根目录框同一个保存时机（`aliveSaveOnIdle`：输入停顿 / 失焦 / Ctrl+Enter），按钮也调同一个 save。
+  // 这里是多行框：回车留给换行，别抢。
   const setupInput = $('alive-setup');
   if (setupInput) {
     aliveSaveOnIdle(setupInput, saveAliveSetup);
