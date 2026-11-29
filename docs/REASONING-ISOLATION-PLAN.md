@@ -137,7 +137,7 @@ Rust 收到的是已被 `normalizeLlmResponse` 压平的 `{content, reasoning}` 
 所以「通道身份只在 Rust 判定」的前提是先把 LLM HTTP/SSE 搬进 Rust —— 与 AGENTS.md 分层明文
 （「对话 LLM 与工具执行在 Main/Node；Rust 做循环账本」）冲突，属架构级重定，不在本方案内。
 本方案取的是「**入口盖章（Node）→ 账本落字段（Rust）**」：`llm_delta` 事件也确实由 Node 发出
-（`crates/dieyun-core/src/agent/mod.rs` 里 `llm_delta` 零命中）。
+（`crates/dieyun-runtime/src/agent/mod.rs` 里 `llm_delta` 零命中）。
 
 **仓库自证**：`docs/LOGGING.md:29-43` 已把「库里区分不了正文与思考」写成已知限制
 （「`TraceRound`（只有合成结果，区分不了）」「`thought_raw = reasoning || content` —— 两者落库前已经合成一段文字」），
@@ -448,7 +448,7 @@ npm run check:js
 1. `src/agent/token-estimate.js`：`estimateTextTokens` 改 `for...of` 迭代**码点**；新增 `estimateContentTokens`（null / string / array / object / scalar 五分支，与 Rust `estimate_tokens` 同构）与 `estimateJsonTokens`；CJK 字符类抽 `CJK_CLASS` 常量供两个正则共用（单源）；删除无消费者的 `messageContentText`。
 2. `test/fixtures/token-estimate-cases.json`（**新建 · 唯一真值**）：`textCases` 18 例（emoji / 星平面 / 全角 / 假名 / 谚文）、`sharedMessageCases` 8 例；`jsOnly` 段显式记录 tool_calls 的刻意差异。
 3. `test/unit/token-estimate.test.cjs`（新建）：读 fixture 逐例断言，另加码点计数、数组无分隔符、tool_calls 增量。
-4. `crates/dieyun-core/src/compaction/tokens.rs` `#[cfg(test)]`：`include_str!` 同一 fixture，`text_cases_match_shared_fixture` / `message_cases_match_shared_fixture` / `counts_unicode_scalar_values_not_utf16_units`。
+4. `crates/dieyun-base/src/compaction/tokens.rs` `#[cfg(test)]`：`include_str!` 同一 fixture，`text_cases_match_shared_fixture` / `message_cases_match_shared_fixture` / `counts_unicode_scalar_values_not_utf16_units`。
 
 **保留的差异（有意为之）**：JS `estimateMessageTokens` 额外计入 `assistant.tool_calls`，Rust `estimate_messages_tokens` 不计 —— 二者**用途不同**（JS 面向真实窗口占用，Rust 面向消息正文），故 fixture 的 `sharedMessageCases` 只收不含 tool_calls 的消息，差异由 `jsOnly` 显式声明而非隐藏。
 **不变式**：改公式必须**同时**改两侧实现与本 fixture；两侧测试各自守住半边，fixture 即跨语言契约的单源。

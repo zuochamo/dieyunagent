@@ -185,7 +185,7 @@
 | 5 ✅ | P1-a 向量意图持久化 | `src/model-settings.js`、`renderer/index.html`、`renderer/renderer-model-settings.js`、`src/gateway/rpc.js:startIndexForContext` | 中（唯一新增配置字段，需文档同步） |
 | 6 ✅ | P1-b 向量按内容复用 | `crates/dieyun-core/src/index/{vector_cache.rs,schema.rs,mod.rs,remote.rs}`、`src/embedding`（`cache_key`/`embedding_input`） | 中高（动 Rust 建库路径，需 `cargo test` + 真机耗时对比） |
 | P2 ✅ | 建库窗口内召回不再排在写入连接后面 | `crates/dieyun-core/src/{sqlite.rs,memory/mod.rs}`、`src/{core-bridge,core-rpc-timeouts}.js` | 中（动内存库读写归属，需 `cargo test` + 压测对比） |
-| P3 ✅ | 冷启动 endpoint 往返：批大小 + 有界并发（§6.11） | `crates/dieyun-core/src/embedding/mod.rs`、两个耗时验证脚本 | 中（动请求形状：批太大撞端点 token 上限、并发太高撞限流；真机 238s → 39s 复核） |
+| P3 ✅ | 冷启动 endpoint 往返：批大小 + 有界并发（§6.11） | `crates/dieyun-base/src/embedding/mod.rs`、两个耗时验证脚本 | 中（动请求形状：批太大撞端点 token 上限、并发太高撞限流；真机 238s → 39s 复核） |
 
 每批的测试：`npm run test:agent`（1/2/4）、`npm run test:local-gateway-smoke` + `verify:rpc-catalog`（3）、`npm run check:renderer`（1/5）、`npm run test:rust-agent-loop-smoke` + 真机耗时（6）；全量收口 `npm test`。
 
@@ -261,11 +261,11 @@
 
 | 位置 | 改动 |
 |---|---|
-| `crates/dieyun-core/src/index/vector_cache.rs`（新） | 跨 worktree 缓存本体：`<data_dir>/vector-cache.sqlite`（**不写进项目**：纯派生缓存，删掉只影响下次建库速度）；`content_hash()` 用 sha256 前 128 位（不用 `DefaultHasher`：它不保证跨 Rust 版本稳定，键一漂移整个缓存会在升级后失效）；`get_many` / `put_many` / `count` / `prune`（按 `created_at` 裁，命中不写库 ⇒ 是「按写入时间」而非严格 LRU） |
-| `crates/dieyun-core/src/embedding/mod.rs` | `embedding_input()` 公开（缓存键必须哈希**实际送进模型的文本**，超长 chunk 会被截断）；新增 `cache_key()` = 签名 + `base_url`（索引元数据仍用 `signature()`，只有缓存键带端点：两个提供商可能都叫 `bge-m3` 且都是 1024 维，喂错向量不报错、只会让检索悄悄变差） |
-| `crates/dieyun-core/src/index/mod.rs` | `IndexService`：`with_vector_cache(path)`（`from_config` 接 `<data_dir>/vector-cache.sqlite`，`new()` 保持无缓存 ⇒ 存量测试零改动）；`apply_cached_vectors`（同步：查缓存并写回命中项）+ `store_embedded_vectors`（同步：写库 + 回填缓存 + 裁剪）。分两段而不是一个 async fn：`&Connection` 不是 `Send`，跨 `await` 会让整个 RPC handler 的 future 失去 `Send` |
+| `crates/dieyun-codebase/src/index/vector_cache.rs`（新） | 跨 worktree 缓存本体：`<data_dir>/vector-cache.sqlite`（**不写进项目**：纯派生缓存，删掉只影响下次建库速度）；`content_hash()` 用 sha256 前 128 位（不用 `DefaultHasher`：它不保证跨 Rust 版本稳定，键一漂移整个缓存会在升级后失效）；`get_many` / `put_many` / `count` / `prune`（按 `created_at` 裁，命中不写库 ⇒ 是「按写入时间」而非严格 LRU） |
+| `crates/dieyun-base/src/embedding/mod.rs` | `embedding_input()` 公开（缓存键必须哈希**实际送进模型的文本**，超长 chunk 会被截断）；新增 `cache_key()` = 签名 + `base_url`（索引元数据仍用 `signature()`，只有缓存键带端点：两个提供商可能都叫 `bge-m3` 且都是 1024 维，喂错向量不报错、只会让检索悄悄变差） |
+| `crates/dieyun-codebase/src/index/mod.rs` | `IndexService`：`with_vector_cache(path)`（`from_config` 接 `<data_dir>/vector-cache.sqlite`，`new()` 保持无缓存 ⇒ 存量测试零改动）；`apply_cached_vectors`（同步：查缓存并写回命中项）+ `store_embedded_vectors`（同步：写库 + 回填缓存 + 裁剪）。分两段而不是一个 async fn：`&Connection` 不是 `Send`，跨 `await` 会让整个 RPC handler 的 future 失去 `Send` |
 | `crates/dieyun-core/src/index/remote.rs` | SFTP 摄取路径改用同两个函数（原来它自己复制了一份 upsert）——两条建库路径的「查缓存 → 补算 → 写库 → 回填」只此一份实现 |
-| `crates/dieyun-core/src/index/schema.rs` | `SCHEMA_VERSION` 4 → **5**：`workspaces` 加 `vectors_reused` / `vectors_embedded` 两列（`PRAGMA table_info` 判存在再 `ALTER`，幂等） |
+| `crates/dieyun-codebase/src/index/schema.rs` | `SCHEMA_VERSION` 4 → **5**：`workspaces` 加 `vectors_reused` / `vectors_embedded` 两列（`PRAGMA table_info` 判存在再 `ALTER`，幂等） |
 | `StatusResult` | 透出 `vectorsReused` / `vectorsEmbedded`；面板新增「向量来源：复用 N / 新算 M」一行 |
 
 不复用也不报错：缓存打不开、写满、加锁失败一律按「全部未命中」处理 —— 缓存是优化，
@@ -361,8 +361,8 @@ C-同库重建        103ms    60    240    240    240      0      2270 KB
 
 | 位置 | 改动 |
 |---|---|
-| `crates/dieyun-core/src/memory/mod.rs` | 召回链路三处纯读 `with_conn` → `read()`（读池）；`bump_memory_usage` → `try_with_conn`（拿不到锁就跳过，它只是 `access_count` 提示信号） |
-| `crates/dieyun-core/src/sqlite.rs` | 新增 `SqliteHandle::try_with_conn`（`try_lock` 失败返回 `None`）；把 `with_conn` / `try_with_conn` 共用的三条不变量（连接就绪 / 已初始化 / 必须 autocommit）提成 `prepare_locked`，两份实现不许漂 |
+| `crates/dieyun-memory/src/memory/mod.rs` | 召回链路三处纯读 `with_conn` → `read()`（读池）；`bump_memory_usage` → `try_with_conn`（拿不到锁就跳过，它只是 `access_count` 提示信号） |
+| `crates/dieyun-base/src/sqlite.rs` | 新增 `SqliteHandle::try_with_conn`（`try_lock` 失败返回 `None`）；把 `with_conn` / `try_with_conn` 共用的三条不变量（连接就绪 / 已初始化 / 必须 autocommit）提成 `prepare_locked`，两份实现不许漂 |
 | `crates/dieyun-core/src/rpc/{stdio,mod}.rs` | `[rpc-slow] <method> <ms>`（core 侧耗时 ≥2s 落 stderr）+ `SLOW_RPC_LOG_MS` |
 | `src/core-bridge.js` / `src/core-rpc-timeouts.js` | 对称的 `RPC_SLOW <method> <ms>`（端到端）；两个常数同值，注释互相指向 |
 
@@ -436,7 +436,7 @@ C-同库重建        103ms    60    240    240    240      0      2270 KB
 ### 6.11 冷启动的 224s 端点往返 → 25s：批大小 + 有界并发
 
 §6.6 量到冷启动 238s 里只有 13.8s 是索引本身，其余是 `899 次串行请求 × 每批延迟`。
-根因两条，都在 `crates/dieyun-core/src/embedding/mod.rs`：
+根因两条，都在 `crates/dieyun-base/src/embedding/mod.rs`：
 
 | 原来 | 现在 | 为什么 |
 |---|---|---|

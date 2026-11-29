@@ -97,7 +97,7 @@
 
 | 文件 | 主要值（行号） |
 |---|---|
-| `agent/loop_run.rs` | `DEFAULT_MAX_TOOL_CALLS=150`:12 `DEFAULT_MAX_ROUNDS=96`:13 `MIN_RECORDED_PLAN_CHARS=80`:14 `MIN_DUP_CHARS=12`:15 `24`:60 `500`:510 |
+| `crates/dieyun-runtime/src/agent/loop_run/` | `DEFAULT_MAX_TOOL_CALLS=150`:12 `DEFAULT_MAX_ROUNDS=96`:13 `MIN_RECORDED_PLAN_CHARS=80`:14 `MIN_DUP_CHARS=12`:15 `24`:60 `500`:510 |
 | `planner/run.rs` | explore `maxRounds=24`:342、worker `maxRounds=96`:1008、plan 修复 `<2`:504、best-of-n `.max(2).min(3)`:712、`take(4000)`:417,687、title `take(48)`:1086 |
 | `planner/plan_parse.rs` | todos `take(20)`:216 / `take(8)`:238、title `take(48)`:178、brief `take(4000)`:338、best_of_n `.min(3)`:323 |
 | `memory/mod.rs` | `MEMORY_EMBED_TEXT_MAX=6000`:24、`clamp(1,500)`:813、`clamp(1,200)`:969、`clamp(1,50)`:1705,1918（词法 / 语义召回上限）、`take(120)`:2218（scope 归一，唯一实现 `normalize_memory_scope`）、`take(80)`:485、`chars().take(64)`:911、`take(4000)`:1507,1513、`take(200_000)`:1523；写入政策常量 `NEAR_DUP_COSINE=0.92`:132、`CONSOLIDATION_MIN_IMPORTANCE=3`:137；检索打分只剩稳定信号：重要度 `0.035`:1995、新鲜度 `0.08`:1996、stale `-0.15`:1993、语义阈值 `0.05`:2076（复用 `embedding::MIN_SIMILARITY`；词法排序交给 bm25 + `fts::match_query`，手写分词与 `LIMIT 1000` 窗口已删除） |

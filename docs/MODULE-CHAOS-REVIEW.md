@@ -421,7 +421,7 @@ Reviewer 的 **HTTP 调用**仍在 Renderer，因为它的模型配置（`review
 
 ## 十五、`impl MemoryStore` 拆分（2026-11-17，§五遗留的机械搬运）
 
-**做了什么**：把 `crates/dieyun-core/src/memory/mod.rs` 里那块 **1906 行 / 54 方法**的 `impl MemoryStore` 按职责拆成 6 个域文件；`mod.rs` 从 2940 行降到 1599 行（其中 1440 行是测试），域文件 114–642 行。
+**做了什么**：把 `crates/dieyun-memory/src/memory/mod.rs` 里那块 **1906 行 / 54 方法**的 `impl MemoryStore` 按职责拆成 6 个域文件；`mod.rs` 从 2940 行降到 1599 行（其中 1440 行是测试），域文件 114–642 行。
 
 | 文件 | 行 | 承接 |
 |---|---|---|

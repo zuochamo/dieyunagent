@@ -1473,8 +1473,8 @@
 | 4 | 与逐名导出重复的 `window.DieyunGoalPanel` 聚合对象（同一批函数已各自 `window.X =`） | `renderer-goal-panel.js` | −10 |
 | 5 | `renderer-agent-api.js` 空壳文件（8 行只有一句 `window.cleanupSessionContinueState = …`，函数本身在 `renderer-agent-continue.js`；`/* global */` 里列的 40 个名字正文一个没用） | 删文件 + `index.html` script + `README.md` 一行 + `CODEMAP` 两处 | −8 |
 | 6 | `src/agent` 9 个「只内部用却对外导出」的名字 | `session-context.js`(3)、`session-title.js`、`browser-vision.js`、`turn-reviewer.js`、`mutate-queue.js`、`session-transcript.js`(2) | −9 |
-| 7 | `purge_stale_files` 纯转发包装（force / 非 force 两个分支本来就是同一个函数） | `crates/.../graph/cleanup.rs`、`graph/build.rs` | −11 |
-| 8 | `walk_defs` 的未用参数 `src` 与 `let _ = src` 占位 | `crates/.../treesitter/chunk.rs` | −2 |
+| 7 | `purge_stale_files` 纯转发包装（force / 非 force 两个分支本来就是同一个函数） | `crates/dieyun-codebase/src/graph/cleanup.rs`、`graph/build.rs` | −11 |
+| 8 | `walk_defs` 的未用参数 `src` 与 `let _ = src` 占位 | `crates/dieyun-codebase/src/treesitter/chunk.rs` | −2 |
 | 9 | `plans/runner.js` 的「无工具单次 LLM」降级分支（唯一生产调用点恒传 gateway/coreBridge/createToolBridge，树内走不到；它自带第二份 dieyun 系统块 + 技能块 + 执行 TODO 块）；`runPlan` 变成 `runPlanAgentLoop` 的具名别名 | `src/plans/runner.js` | −29 |
 | 10 | `scripts/dev-decrypt-ssh-pw.cjs`（全仓零引用 + 又一份 safeStorage 解密实现 + 失败还 `exit 0`） | 删文件 | −40 |
 | 11 | `scripts/test-session-handoff.cjs`（与 `test/unit/session-handoff.test.cjs` 测同一件事）；**删前先把它独有的 4 条「`<` 转义 / 定界符不可伪造 / 注入审计」断言搬进了单测** | 删文件 + `package.json` 一行 + `CODEMAP` 映射改指 `test:unit` | −98 |

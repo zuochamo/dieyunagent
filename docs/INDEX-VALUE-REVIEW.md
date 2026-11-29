@@ -527,7 +527,7 @@ DY_SESSION=<会话 id> DY_SSH_HOST=<远端主机> DY_SAMPLE=20 node scripts/veri
 | 合计（n=54） | 78% / 89% / 0.82 | **87% / 93% / 0.89** | 74% / 80% / 0.77 | 52% / 59% / 0.56 |
 
 原句族剩下的 1/12 不是融合问题：同一段说明在 `src/agent/agent-limits.js` 与
-`crates/dieyun-runtime/src/agent/loop_run.rs` 各有一份（后者带 Markdown `**`，所以词元只落到
+`crates/dieyun-runtime/src/agent/loop_run/` 各有一份（后者带 Markdown `**`，所以词元只落到
 2/3，不构成强证据），两处都是正确答案，题库的「期望文件」只认了其中一个。
 
 回归测试两条（`crates/dieyun-codebase/src/index/search.rs`）：

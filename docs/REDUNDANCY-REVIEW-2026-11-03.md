@@ -26,7 +26,7 @@
 ### A2. 凭据加密存储三份（high，安全相关）
 - `src/channels/store.js:63-90`、`src/mcp/credentials-store.js:30-66`、`src/ssh/credentials-store.js:13-60`：`canEncrypt` / `encryptSecret` / `decryptSecret` 各一份。
 - **已漂移**：MCP 侧写盘**没有 0600**（ssh 有 `chmod`，channels 是原子写 + 0600）；MCP 坏文件静默返 `{}`，channels 抛错。三者同在 Main 同进程，无跨进程豁免。
-- 减法：`src/secrets/encrypted-json-store.js`（能力判定 + 加解密 + 原子写 0600 + 坏文件抛错），三处退化为「文件名 + 行映射」；复用既有 `gateway/fs-atomic.js`。
+- 减法：`src/secrets/encrypted-json-store.js`（能力判定 + 加解密 + 原子写 0600 + 坏文件抛错），三处退化为「文件名 + 行映射」；复用既有 `src/fs-atomic.js`。
 - 风险：坏文件语义从「静默」改「抛错」需逐调用点确认；三份单测要迁移。
 
 ### A3. 忽略规则 / 文件遍历两份（且与 Rust 不一致）（high）

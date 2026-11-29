@@ -24,7 +24,7 @@
 ## 2. 数据模型：`session_goals` 一张表 + 两个 RPC
 
 ```sql
--- crates/dieyun-core/src/memory/schema.rs
+-- crates/dieyun-memory/src/memory/schema.rs
 CREATE TABLE IF NOT EXISTS session_goals (
   session_id TEXT PRIMARY KEY,
   goal_json  TEXT NOT NULL,
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS session_goals (
 - 不进 `sessions_list` / `sessions_with_messages` 的投影：列表查询保持轻，目标只在开会话 / 起轮时按 sessionId 精确取。
 - 列是 **opaque JSON**：Rust 只当 KV，不解析语义 —— 归一化、核对、判定全在 Node 的 `goal-run.js`（AGENTS 原则 1/4：语义单一来源，不在 Rust 抄一份）。
 - 不进 `plans.json`：那是调度器配置（rrule / onceAt / 交付会话），会话目标没有 cron、跟着会话生灭（见 §9 论证）。
-- RPC（`crates/dieyun-core/src/rpc/mod.rs`）：
+- RPC（`crates/dieyun-runtime/src/rpc/mod.rs`）：
   - `memory.session_goal_get { sessionId } -> { goal: object|null }`
   - `memory.session_goal_put { sessionId, goal: object|null }`（`null` = 删除；last-write-wins）
 - Node 侧唯一读写点：**`src/goals/session-goal.js`**（`load / save / patch / clear`，内部只用 `goal-run.js` 的 normalize）。
@@ -257,9 +257,9 @@ Renderer 里**不出现** `attempt`、`maxAttempts`、`stop` 这些概念 ——
 
 | 文件 | 改动 |
 |---|---|
-| `crates/dieyun-core/src/memory/schema.rs` | 建 `session_goals` 表（+ 迁移注释） |
-| `crates/dieyun-core/src/memory/mod.rs` | `get_session_goal` / `put_session_goal`；`memory.sessions_*` 删除路径依赖 CASCADE，无需额外代码 |
-| `crates/dieyun-core/src/rpc/mod.rs` | `memory.session_goal_get` / `memory.session_goal_put` 分发 |
+| `crates/dieyun-memory/src/memory/schema.rs` | 建 `session_goals` 表（+ 迁移注释） |
+| `crates/dieyun-memory/src/memory/mod.rs` | `get_session_goal` / `put_session_goal`；`memory.sessions_*` 删除路径依赖 CASCADE，无需额外代码 |
+| `crates/dieyun-runtime/src/rpc/mod.rs` | `memory.session_goal_get` / `memory.session_goal_put` 分发 |
 | `src/plans/goal-run.js` | 导出 `normalizeGoal / normalizeEvidence / normalizeClaim`（从 `store.js` 迁入）；新增 `renderSessionGoalBlock(goal, limits)` |
 | `src/plans/store.js` | 改为 `require` 上述 normalize，删本地实现 |
 | **`src/goals/session-goal.js`（新）** | `load / save / patch / clear`、单目标约束、`attempt` 自增、`status` 迁移 |

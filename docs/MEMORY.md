@@ -633,7 +633,7 @@ flowchart LR
 | 让 Agent 在轮内读写记忆 | 读/软归档已由 `memory_recall` / `memory_forget` 提供（schema 在 `tool-catalog.js`，执行在 `tool-bridge-main.js`）；再加写入类工具前先回答「为什么归纳器不够用」 |
 | 让 Agent 检索既往对话 | 已由 `session_recall` 提供（后端 `memory.messages_search` / `memory.compaction_folded`）。**不要再加一套索引**：新表就复用 `schema.rs::ensure_fts_ready` + `fts.rs::match_query`，路径比较复用 `projects::project_path_key` |
 | 人工查看/清理记忆 | 项目记忆直接改 `.dieyun/memory.md`；用户级记忆用上下文面板「本会话沉淀…」→「忘掉这些」，或 `memory.session_memories` + `session_memories_forget` |
-| 压缩策略 | `src/compaction-prompts.js` + Rust `compaction/`（数字走 `agent-limits`） |
+| 压缩策略 | Rust `compaction/fold.rs`（就地折叠，见 [CONTEXT-FOLD.md](./CONTEXT-FOLD.md)）+ `src/agent/compaction-main.js`（输入预算 / 触发比）；数字走 `agent-limits` |
 | 共享记忆（跨机） | `src/memory-shared/`（`settings` 配置与口令 / `pg` 连接与建表 / `service` 召回与提炼锁）+ `src/agent/knowledge-maintainer.js#runSharedMemoryConsolidation`（提炼 prompt）+ `system-prompt-prep.js#fetchSharedMemoryBlock`（注入）+ 设置页 `renderer-shared-memory.js`；详见 [SHARED-MEMORY.md](./SHARED-MEMORY.md) |
 
 ---
@@ -652,7 +652,7 @@ src/agent/system-prompt-prep.js         # 注入块装配 + isInjectableMemoryRo
 src/agent/session-handoff.js            # 会话交接生成（原文快照投影 buildSnapshot + 模型判断）
 src/agent/request-snapshot.js           # 请求快照唯一装配与写入
 src/agent/compaction-main.js            # IPC compaction → Rust
-src/compaction-prompts.js               # 压缩 prompt
+crates/dieyun-base/src/compaction/fold.rs  # 折叠语义唯一来源（就地截短 + 保 tool_call 骨架）
 src/renderer/renderer-knowledge-maintainer.js  # 只做设置页 UI + 上报计划应用结果（薄客户端）
 src/renderer/renderer-dieyun-md.js      # dieyun.md 注入模式与裁剪
 src/main/ipc/agent-runtime.js           # agent:knowledge-* IPC（含 plan-outcome）、prep-system-prompt、定时排期、实例注册

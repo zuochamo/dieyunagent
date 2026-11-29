@@ -138,7 +138,7 @@
 1. **修在消费端，而不是修在唯一来源。**
    例：上下文溢出词表 Rust 5 条 / Node 8 条；`echoReasoning` 在 Node 能力表、内核却无条件回传；`live` 修复 6631579/4d81e15/30fb083 三次都打在 `llm.rs` 的同一条分支上。补丁在"最近一次出错"的地方落下，而不是在"这份知识该住的地方"。
 2. **同一份知识有 N 份实现，测试只锁住其中一份。**
-   `take_ident` 5 份 / `scan_call_targets` 5 份 / `strip_comment` 3 份 / `CALL_SKIP` 4 份；`run_index` 本地与远端两份；长记忆行形状 3 份。**双跑 fixture 只有 token 估算这一处做过**（`test-fixtures/token-estimate-cases.json`），其余全靠注释。
+   `take_ident` 5 份 / `scan_call_targets` 5 份 / `strip_comment` 3 份 / `CALL_SKIP` 4 份；`run_index` 本地与远端两份；长记忆行形状 3 份。**双跑 fixture 只有 token 估算这一处做过**（`test/fixtures/token-estimate-cases.json`），其余全靠注释。
 3. **巨石文件让"改一处必改另一处"成为必然。**
    `rpc/mod.rs` 85 条臂共用一份 `match`，超时/阻塞/校验三种策略靠"写在哪张 match 里"表达；`index/mod.rs` 一个文件 7 种职责。文件越大，"就近打补丁"的概率越高。
 4. **默认值代替错误。**
@@ -211,13 +211,13 @@ support     sqlite.rs  config.rs  error.rs  blocking.rs  obs.rs      （obs.rs =
 > ① 跨语言数值与词表单一来源；② 三条跨语言双跑 fixture；③ catalog 生成器修交替臂 + d.ts + 两条新闸门；④ RPC 方法表 + **86/86 handler**（`rpc/mod.rs` 1458 → 304 行）+ parity/可达性测试。
 > （唯一不在本批的遗留：7 个老文件的 pragma 归位 + 19 处类型债，见文末「唯一未做」。）
 
-- ✅ **数值/词表单源**：`src/agent/agent-shared.json`（14 个键）→ Node `src/agent/shared-constants.js` / Rust `crates/dieyun-core/src/shared.rs`（`include_str!` 编译期嵌入）。
+- ✅ **数值/词表单源**：`src/agent/agent-shared.json`（14 个键）→ Node `src/agent/shared-constants.js` / Rust `crates/dieyun-base/src/shared.rs`（`include_str!` 编译期嵌入）。
   改读点：`agent-limits`（token 系数 ×2 + 图片等效字符 + snippet 预算）、`model-runtime-by-tier`（窗口地板）、`compaction-main`（触发比夹取）、`fs-read-limits`（三个读上限）、`core-rpc-timeouts`（慢请求阈值）、`llm-reconnect-retry`（溢出词表）；Rust 侧 `tokens.rs` / `fold.rs` / `config.rs` / `rpc/mod.rs` / `agent/driver.rs`。
   - **4096 vs 8192 的处理**：核实后确认二者不是同一个数（8192 = Node 的**窗口地板**派生基准；4096 = 内核对「别人递进来的预算」的守卫），所以没硬合并，而是把 8192 放进共享文件 + Rust 侧测试断言 `守卫 ≤ 窗口地板`，两者关系由测试锁死。
   - **顺手修掉的真 bug**：`index/search.rs` 的摘录预算此前是「3600 **字节**」与「字符」上限比较，中文正文只有约 1/3 预算（≈1200 汉字就截断），比 Node 的 2400 字符更早 —— 现在按字符算，预算 4800 字符（共享文件里，且测试断言必须大于 Node 的）。
 - ✅ **双跑 fixture**：`test/fixtures/context-overflow-cases.json`（15 条上游文案，Rust `driver.rs` + Node `cross-language-fixtures.test.cjs` 读同一份）、`test/fixtures/snippet-budget-cases.json`（摘录预算的关系与字符口径），加上已有的 `token-estimate-cases.json`（含图片等效 1875）= 3 条。
 - ✅ **catalog 闸门**：生成器认 `"a" | "b" =>` 交替臂（`memory.messages_clear` 正是这么漏的）；新增「Node 调用但 catalog 无实现」检查（`agent.loop.cancel` 那类死调用现在会红）；产出 `types/core-rpc.d.ts`（方法名 union + 层归属表，已纳入 `check:js`）。
-- ✅ **RPC 方法表（R1 的骨架）**：新增 `crates/dieyun-core/src/rpc/registry.rs` —— **86 个方法**（27 Async / 59 Blocking）的名字、路由、预算档位**只写在这张表里**；`AppState::dispatch` 先查表：未知方法立刻回 `UNKNOWN_METHOD`（不再落进兜底分支被当成阻塞方法），Blocking 项统一走阻塞池。
+- ✅ **RPC 方法表（R1 的骨架）**：新增 `crates/dieyun-runtime/src/rpc/registry.rs` —— **86 个方法**（27 Async / 59 Blocking）的名字、路由、预算档位**只写在这张表里**；`AppState::dispatch` 先查表：未知方法立刻回 `UNKNOWN_METHOD`（不再落进兜底分支被当成阻塞方法），Blocking 项统一走阻塞池。
   - 删掉了 `request_budget_ms`（方法名白名单）与 `FAST_METHOD_BUDGET_MS=20s`：预算改由表里的 `Budget::{Fast,None}` 给。**顺手修掉一条死机制**：20s > 宿主侧最小超时 15s，那条预算永远轮不到触发；现在 10s，先于宿主发声，错误里带方法名。
   - parity/可达性测试（搬完之后**只剩两类**，因为「表 ↔ 臂」那条已失效——没有臂了）：①表无重复；②只有轮询类方法带预算；③`.status` 集合就是实际存在的三个（旧测试断言的 `memory.status` 从来没实现过）；④**方法名不许出现在 dispatch 里**（扫源码，钉「加方法漏登记」）；⑤**可达性**（端到端，86 个方法各调一次，都没有 `UNKNOWN_METHOD`——变异验证过）。
   - catalog 生成器现在同时认「表行」与「分派臂」，所以把臂搬进 handler 文件之后闸门不会失效。
