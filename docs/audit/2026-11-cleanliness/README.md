@@ -25,7 +25,7 @@ node docs/audit/2026-11-cleanliness/tools/clone-pairs.cjs    # 按文件对聚�
 node docs/audit/2026-11-cleanliness/tools/dead-scan.cjs      # 孤儿模块（本轮 0 个）
 node docs/audit/2026-11-cleanliness/tools/renderer-dead-fns.cjs   # Renderer 零调用点声明
 node docs/audit/2026-11-cleanliness/tools/verify-dead-exports.cjs # 候选清单全仓复核
-node docs/audit/2026-11-cleanliness/tools/doc-path-drift.cjs      # 文档里引用的源码路径是否存在
+node docs/audit/2026-11-cleanliness/tools/doc-path-drift.cjs      # 文档里引用的源码路径是否还存在（真漂移时退出码 1；已删除/提案路径登记在同目录 doc-path-drift.allow.json）
 ```
 
 ## 两条注意事项

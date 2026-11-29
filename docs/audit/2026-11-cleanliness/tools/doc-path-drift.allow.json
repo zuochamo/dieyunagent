@@ -1,0 +1,56 @@
+{
+  "_doc": [
+    "doc-path-drift 的白名单：这里登记的是「文档里出现、但不是本仓现存文件」的路径。",
+    "只有两类能进：① 根本不是仓库路径（userData 相对 / 打包 payload 内 / 别仓路径）；",
+    "② 文档有意引用的已删除文件或尚未创建的提案产物（历史记录与负向清单需要它们仍然可读）。",
+    "新增条目必须写清 reason；能被改写成现存路径的，改文档，不要往这里加。"
+  ],
+  "nonRepoPrefixes": [
+    "userData/",
+    "alive/",
+    "pet/",
+    "peer/",
+    "issue/",
+    "dsh/",
+    ".dieyun/",
+    "src/assets/"
+  ],
+  "distRelative": [
+    "mobile/mobile-latest.json"
+  ],
+  "gone": {
+    "src/llm-proxy.js": "已删除：LLM 调用与流式移入 Rust（crates/dieyun-runtime/src/agent/llm.rs）",
+    "src/llm-stream-utils.js": "已删除：SSE 解析移入 Rust，Node 侧不再有第二份",
+    "src/agent/planner-orchestrator.js": "已删除：planner 编排在 Rust crates/dieyun-runtime/src/planner/",
+    "src/agent/compaction-rust-bridge.js": "已删除：消费者改为直接读 compaction-main.js 的映射",
+    "src/compaction-prompts.js": "已删除：LLM 摘要压缩下线，改就地折叠（compaction/fold.rs）",
+    "src/agent/tier-store.js": "审查提案：抽出的 tier 存储工厂，尚未创建",
+    "src/agent/model-settings-schema.js": "审查提案：实际归一化只有 src/agent/model-settings-embedding.js 一份",
+    "src/agent/vision-pipeline.js": "审查提案：视觉执行体拆分产物，尚未创建",
+    "src/ipc/catalog.js": "审查提案：IPC 通道单一来源，尚未落地",
+    "src/app/assemble.js": "审查提案：Main 装配单一来源，尚未落地",
+    "src/secrets/encrypted-json-store.js": "审查提案：凭据加密存储收敛目标，尚未创建",
+    "src/web-shared/voice-recorder.js": "审查提案：浏览器端录音共享脚本，尚未创建",
+    "gateway/wire-protocol.js": "审查提案：双端线协议抽出目标，尚未创建",
+    "knowledge/scheduler.js": "审查提案：knowledge 目录切分目标，尚未创建",
+    "knowledge/maintainer.js": "审查明确「刻意不改名成它」：现存是 src/agent/knowledge-maintainer.js",
+    "memory/keyword.rs": "已删除：词法检索并入 FTS5（memory/fts）",
+    "compaction/llm.rs": "已删除：LLM 摘要压缩下线（见 docs/CONTEXT-FOLD.md）",
+    "compaction/atoms.rs": "已删除：摘要格式化与重组随 LLM 摘要通道下线",
+    "compaction/file_ops.rs": "已删除：折叠的路径回收并入 fold.rs",
+    "index/remote.rs": "已删除：远端索引摄取整条链路真死（crates/dieyun-codebase/src/index/ 下已无此文件）",
+    "crates/dieyun-core/src/index/remote.rs": "已删除：同上，且旧 crate 路径随 dieyun-core 拆分失效",
+    "graph/extract/heuristic.rs": "已删除：抽取原语拆进 files/go/js_ts/python/rust_lang.rs",
+    "agent/loop_run.rs": "历史路径：现在是 crates/dieyun-runtime/src/agent/loop_run/",
+    "agent/run.rs": "历史路径：迁移计划里当时新建，现在是 crates/dieyun-runtime/src/agent/ 的驱动",
+    "scripts/dev-decrypt-ssh-pw.cjs": "已删除：全仓零引用的 safeStorage 解密副本",
+    "scripts/test-session-handoff.cjs": "已删除：独有断言已搬进 test/unit/session-handoff.test.cjs",
+    "src/renderer/renderer-agent-api.js": "已删除：N4.2 合并回 renderer-agent-continue.js",
+    "src/renderer/renderer-agent-reviewer.js": "已删除：Reviewer 判定回迁 Main",
+    "src/remote/linux-elf-compat.js": "已删除：同时从远端 pack 清单移除",
+    "test/unit/remote-agent-log-path.test.cjs": "已删除：按端口命名日志的机制本身不存在了",
+    "src/mcp/open-api-deploy-env.js": "已下线：叠云 Open API 四件套不再预装（见 docs/DEVELOPMENT.md）",
+    "src/assets/package.json": "不是仓库路径：指打包 payload 内的合成文件（冷启动闸门检查对象）",
+    "agent/vision-pipeline.js": "审查提案：视觉执行体拆分产物，尚未创建"
+  }
+}
