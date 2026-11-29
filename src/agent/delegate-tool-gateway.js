@@ -12,7 +12,8 @@ const {
   normalizeRemotePath,
   isRemoteWorkspacePath,
   parseWorkspaceInput,
-  stripWorktreeSuffix
+  stripWorktreeSuffix,
+  buildSshUri
 } = require('../workspace/target');
 // 护栏数字单一来源（AGENTS.md §5）：fs 读取字节上限只改 agent-limits。
 const { AGENT_LIMITS_DEFAULTS, getAgentLimits } = require('./agent-limits');
@@ -67,6 +68,10 @@ function remotePosixOf(p) {
  * 没有 worktreePath 的运行（普通对话 / Plan 的只读勘察）返回 null，调用点行为零变化。
  * 远端（SSH）会话按 **POSIX 语义**做同一套规则：主侧 = 会话副本 + 它所属的仓库根
  *（远端 worker 的绝对路径通常写在仓库根下），映射目标是 per-role 副本路径。
+ *
+ * 远端还有一条**配套义务**不在本函数里：远端白名单是「这条连接声明的根 + `$HOME` + `/tmp`」
+ *（`gateway/path-policy.remoteAllowedRoots`），所以调用方必须把副本声明成作用域根
+ *（`runWorkspaceRoot`），否则映射出来的落点会被白名单拒掉 —— 见 `declaredRootFor`。
  */
 function createWorkerWriteScope(workspacePath, worktreePath) {
   const ws = String(workspacePath || '').trim();
@@ -89,6 +94,18 @@ function createWorkerWriteScope(workspacePath, worktreePath) {
       mainRoot: wsRoot,
       mainRoots,
       remote: true,
+      /**
+       * 这个路径是否落在副本里（远端 POSIX 语义）。
+       *
+       * 唯一用途：决定这次调用向 Gateway **声明哪个作用域根**（见下面的
+       * `declaredRootFor`）。远端白名单是「声明根 + `$HOME` + `/tmp`」，而副本与会话副本同级
+       * —— 声明会话副本根时，写作用域的落点根本不在白名单里。
+       */
+      owns(p) {
+        const s = String(p == null ? '' : p).trim();
+        if (!s.startsWith('/')) return false;
+        return isSameOrUnderPosix(wtRoot, normalizeRemotePath(s));
+      },
       map(target) {
         let s = String(target == null ? '' : target);
         if (!s) return { path: target };
@@ -260,13 +277,6 @@ async function delegateAgentToolViaGateway(gateway, name, args, ctx = {}) {
   const wt = ctx.worktreePath || '';
   const ws = ctx.workspacePath || '';
 
-  function withRunWorkspace(params) {
-    const out = { ...(params || {}) };
-    if (ws) out.runWorkspaceRoot = ws;
-    if (ctx.sessionId) out.sessionId = String(ctx.sessionId);
-    return out;
-  }
-
   function resolvePath(p) {
     if (p == null) return p;
     const fp = String(p);
@@ -296,6 +306,57 @@ async function delegateAgentToolViaGateway(gateway, name, args, ctx = {}) {
 
   // 写目标的作用域（worktree 优先、越界拒绝）：只对有 worktreePath 的运行生效。
   const writeScope = createWorkerWriteScope(ws, wt);
+
+  /**
+   * 远端 worker 的**声明作用域根**（= 副本自己的 `ssh://` 形态）。
+   *
+   * 为什么必须有：远端 daemon 的可用根是按「这条连接声明的根」派生的
+   * （`gateway/path-policy.remoteAllowedRoots` = 声明根 + `$HOME` + `/tmp`），桌面端发请求前
+   * 还用同一份规则再拒一次。而会话副本 `…/worktrees/<sess>/main` 与并行副本
+   * `…/worktrees/<run>/<role>` **同级、互不包含**：声明会话副本根时，写作用域把每一次写都指向
+   * 副本 → 落点不在白名单里 → `PATH_NOT_ALLOWED`；模型改投 `/tmp` → 又被 `WORKER_SCOPE_DENIED`
+   * 拦住。两条规则各自成立、叠加成死锁：2026-11-29 SSH + `fan_out` 实测「读遍 30+ 文件、
+   * 30 处改动定稿、0 行写入」，用户看到的是「模型没干活」。
+   *
+   * 解法**不是**放宽远端白名单（`remoteAllowedRoots` 加 worktree 仓库根 = 放弃多路隔离，
+   * 见 AGENTS.md 那张表），而是让声明根跟着落点走：落在副本里的调用声明副本根，其余照旧声明
+   * 会话副本根 —— 同一条「声明根 = 本次调用作用域根」规则，不新增开关，远端 daemon 也不必升级。
+   */
+  const wsTarget = isRemoteWorkspacePath(ws) ? parseWorkspaceInput(ws) : null;
+  const workerScopeUri =
+    writeScope && writeScope.remote && wsTarget
+      ? buildSshUri({ ...wsTarget, remotePath: writeScope.root })
+      : '';
+
+  /**
+   * 参数里的路径位（顺序即优先级）：声明根要跟着**这次真正要碰的路径**走。
+   * `workspaceRoot` 排第一：codebase / graph 显式给了根，声明根必须跟它同一边
+   * （否则两者不一致会被 `resolveIndexRoot` 判成 `WORKSPACE_SCOPE_MISMATCH`）。
+   */
+  const PATH_HINT_KEYS = ['workspaceRoot', 'filePath', 'dirPath', 'path', 'cwd', 'baselinePath'];
+
+  /**
+   * 这次调用的声明根。第一个命中的路径位决定：
+   * 副本里 → 副本根；不在副本里（会话副本 / 仓库根 / 本机路径）→ 会话副本根（老行为）。
+   * 完全没有路径参数（grep / glob / lsp workspaceSymbol）→ 副本根：本轮真正在工作的就是那棵树。
+   */
+  function declaredRootFor(params) {
+    if (!workerScopeUri) return ws;
+    for (const k of PATH_HINT_KEYS) {
+      const v = params && params[k];
+      if (typeof v !== 'string' || !v.trim()) continue;
+      return writeScope.owns(v) ? workerScopeUri : ws;
+    }
+    return workerScopeUri;
+  }
+
+  function withRunWorkspace(params) {
+    const out = { ...(params || {}) };
+    const declared = declaredRootFor(out);
+    if (declared) out.runWorkspaceRoot = declared;
+    if (ctx.sessionId) out.sessionId = String(ctx.sessionId);
+    return out;
+  }
 
   /**
    * 写目标的路径解析：先按既有规则解析（相对 → worktree），再过写作用域。
@@ -329,8 +390,15 @@ async function delegateAgentToolViaGateway(gateway, name, args, ctx = {}) {
     const s = String(explicit);
     if (!writeScope) return { path: resolveExecCwd(s) };
     const isAbs = /^[a-zA-Z]:[\\/]/.test(s) || path.isAbsolute(s);
-    const base = isAbs ? s : path.join(writeScope.root, s.replace(/^\.?[\\/]/, ''));
-    return writeScope.map(resolvePath(base));
+    if (isAbs) return writeScope.map(resolvePath(s));
+    const rel = s.replace(/^\.?[\\/]/, '');
+    // 远端副本是 POSIX 路径：`path.join` 在 Windows 上会产出 `\srv\app\…\src`
+    // （盘符相对路径），拼回副本后变成一个不存在的目录 —— 白名单放行、命令却 cd 不进去。
+    // 相对 cwd 必须按副本自己的方言拼。
+    const base = writeScope.remote
+      ? `${String(writeScope.root).replace(/[\\/]+$/, '')}/${rel}`
+      : path.join(writeScope.root, rel);
+    return writeScope.map(base);
   }
 
   /** 浏览器工具的落盘参数（screenshot / pdf / har_export / visual_diff）：空值保持 undefined。 */
@@ -386,7 +454,11 @@ async function delegateAgentToolViaGateway(gateway, name, args, ctx = {}) {
     }
     case 'host_exec': {
       // cwd 是命令的写落地：绝对路径要按写作用域收口（否则 `cd` 到主工作区就绕过了 worktree）
-      const cwdTarget = resolveExecCwdScoped(a.cwd);
+      // `local:true` = 在**本机**跑：远端副本那棵目录在本机根本不存在，不能拿它当 cwd
+      //（以前照抄过去，本机执行体只报一句与病因无关的 LOCAL_PATH_WRONG_DIALECT）。
+      const isLocalRun = isLocalFlag(a.local);
+      const skipScopeCwd = isLocalRun && writeScope && writeScope.remote === true;
+      const cwdTarget = skipScopeCwd ? { path: a.cwd } : resolveExecCwdScoped(a.cwd);
       if (cwdTarget.denied) return cwdTarget.denied;
       // 命令**正文**里的主工作区绝对路径同样会绕过隔离（cwd 收口挡不住 `sed -i <主工作区路径>`）
       if (writeScope && writeScope.mainRoot) {

@@ -239,4 +239,117 @@ describe('远端（SSH）副本写作用域 · POSIX 语义', () => {
   it('会话副本与副本同一条路径（没有隔离）→ 不启用', () => {
     expect(createWorkerWriteScope(WS_URI, '/srv/app/.dieyun/worktrees/sess-1/main')).toBeNull();
   });
+
+  it('owns() 只认副本里的 POSIX 绝对路径（声明根靠它判）', () => {
+    const scope = createWorkerWriteScope(WS_URI, WT_POSIX);
+    expect(scope.owns(`${WT_POSIX}/src/a.go`)).toBe(true);
+    expect(scope.owns(WT_POSIX)).toBe(true);
+    expect(scope.owns('/srv/app/.dieyun/worktrees/sess-1/main/src/a.go')).toBe(false);
+    expect(scope.owns('src/a.go')).toBe(false);
+    expect(scope.owns('')).toBe(false);
+  });
+});
+
+/**
+ * 回归（2026-11-29 SSH + `fan_out`）：
+ *
+ * 会话副本 `…/worktrees/<sess>/main` 与并行副本 `…/worktrees/<run>/<role>` 同级。写作用域把每一次
+ * 写都指向副本，而远端白名单（`remoteAllowedRoots` = 声明根 + $HOME + /tmp）只认「这条连接声明的
+ * 那个根」—— 声明会话副本根时副本落点不在白名单里，`PATH_NOT_ALLOWED` 与 `WORKER_SCOPE_DENIED`
+ * 互锁，子 Agent 读得动、一行都写不进去。
+ *
+ * 修法：声明根跟着落点走（副本里 → 声明副本，其余 → 照旧声明会话副本），不放宽远端白名单。
+ */
+describe('远端（SSH）副本写作用域 · 声明根跟着落点走', () => {
+  const WS_URI = 'ssh://dieyunx@192.168.31.62/srv/app/.dieyun/worktrees/sess-1/main';
+  const SESSION_ROOT = '/srv/app/.dieyun/worktrees/sess-1/main';
+  const WT_POSIX = '/srv/app/.dieyun/worktrees/run-1/A';
+  const WT_URI = `ssh://dieyunx@192.168.31.62${WT_POSIX}`;
+
+  function remoteCtx(extra = {}) {
+    return { workspacePath: WS_URI, worktreePath: WT_POSIX, sessionId: 's1', ...extra };
+  }
+
+  it('写副本 → 声明副本根（否则远端白名单必拒）', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(gw, 'fs_write_file', { filePath: 'src/a.go', content: 'x' }, remoteCtx());
+    expect(gw.calls[0].params.filePath).toBe(`${WT_POSIX}/src/a.go`);
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WT_URI);
+  });
+
+  it('写会话副本的绝对路径 → 重映射到副本，声明副本根', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(
+      gw,
+      'fs_write_file',
+      { filePath: `${SESSION_ROOT}/src/a.go`, content: 'x' },
+      remoteCtx()
+    );
+    expect(gw.calls[0].params.filePath).toBe(`${WT_POSIX}/src/a.go`);
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WT_URI);
+  });
+
+  it('读会话副本（system prompt 里给模型的就是它）→ 声明根不变，仍然是会话副本', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(
+      gw,
+      'fs_read_file',
+      { filePath: `${SESSION_ROOT}/src/a.go` },
+      remoteCtx()
+    );
+    expect(gw.calls[0].params.filePath).toBe(`${SESSION_ROOT}/src/a.go`);
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WS_URI);
+  });
+
+  it('host_exec 默认 cwd = 副本，声明副本根', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(gw, 'host_exec', { command: 'touch ./probe' }, remoteCtx());
+    expect(gw.calls[0].params.cwd).toBe(WT_POSIX);
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WT_URI);
+  });
+
+  it('host_exec 的相对 cwd 按副本的 POSIX 方言拼（不能拼成 \\srv\\…\\src）', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(
+      gw,
+      'host_exec',
+      { command: 'npm test', cwd: 'packages/api' },
+      remoteCtx()
+    );
+    expect(gw.calls[0].params.cwd).toBe(`${WT_POSIX}/packages/api`);
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WT_URI);
+  });
+
+  it('host_exec local:true 不拿远端副本当本机 cwd', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(
+      gw,
+      'host_exec',
+      { command: 'dir', local: true },
+      remoteCtx()
+    );
+    expect(gw.calls[0].params.cwd).toBeUndefined();
+    expect(gw.calls[0].params.local).toBe(true);
+  });
+
+  it('没有路径参数的 grep / glob 声明副本根（本轮真正在工作的那棵树）', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(gw, 'grep', { pattern: 'x' }, remoteCtx());
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WT_URI);
+    await delegateAgentToolViaGateway(gw, 'glob', { pattern: '**/*.go' }, remoteCtx());
+    expect(gw.calls[1].params.runWorkspaceRoot).toBe(WT_URI);
+  });
+
+  it('codebase / graph 显式 workspaceRoot（会话副本）→ 声明根仍是会话副本，不制造 WORKSPACE_SCOPE_MISMATCH', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(gw, 'codebase_search', { query: 'x' }, remoteCtx());
+    expect(gw.calls[0].params.workspaceRoot).toBe(WS_URI);
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WS_URI);
+  });
+
+  it('本地 worker（非 SSH）不受影响：runWorkspaceRoot 仍是 workspacePath', async () => {
+    const gw = fakeGateway();
+    await delegateAgentToolViaGateway(gw, 'fs_write_file', { filePath: 'src/a.js', content: 'x' }, ctx());
+    expect(gw.calls[0].params.runWorkspaceRoot).toBe(WS);
+  });
 });

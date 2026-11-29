@@ -289,6 +289,43 @@ Renderer 启动时跑，无人值守（headless）与「进程被强杀」的残
 真机演练（2026-10-31，dieyuntools，19 份 worktree）：干净 worktree → `WT_PRUNED`，且
 `git worktree list` 同步消失；带未提交改动 → `WT_KEPT_DIRTY` 保留；19 份真实会话 worktree 一份没动。
 
+### 远端 plan 并行副本的「声明作用域根」（2026-11-29 修）
+
+现场（0.1.88/0.1.89，SSH 工作区 + `fan_out`）：子 Agent 读得动 30+ 文件、把 9 处改动定稿，
+**0 行写入**。报错在两类之间摇摆：
+
+| 操作 | 错误码 |
+|---|---|
+| `host_exec`（默认 cwd = 副本 / `fs_write_file` 写副本） | `PATH_NOT_ALLOWED`（远端只允许 workspace、`$HOME`、`/tmp`） |
+| 改投 `/tmp` 或 `$HOME` | `WORKER_SCOPE_DENIED`（本轮 worker 只能写副本） |
+
+根因是**两条各自正确的规则叠加成死锁**，与 worktree 创建、git、项目代码都无关：
+
+- 规则 B（写作用域，`src/agent/delegate-tool-gateway.js#createWorkerWriteScope`）把每一次写都
+  指向 per-role 副本 `<repo>/.dieyun/worktrees/<run>/<role>`；
+- 规则 A（远端白名单，`src/gateway/path-policy.remoteAllowedRoots`）= **这条连接声明的根** +
+  `$HOME` + `/tmp`。此前一律声明会话副本 `<repo>/.dieyun/worktrees/<sess>/main`；
+- 两个副本**同级、互不包含** → 副本落点不在白名单里；改投 `/tmp` 又被规则 B 拦住。
+
+修法（不放宽白名单 —— 那等于放弃多路隔离）：**声明根跟着落点走**。
+`delegate-tool-gateway.js#declaredRootFor` 按本次调用真正要碰的路径选 `runWorkspaceRoot`：
+落在副本里 → 声明副本自己的 `ssh://` 形态；否则照旧声明会话副本（读 `sys_content` 里的主工作区
+路径仍然通）。没有路径参数的调用（`grep` / `glob` / `lsp workspaceSymbol`）默认声明副本 ——
+本轮真正在工作的就是那棵树。纯桌面端修复：远端 daemon 不需要升级，也不新增开关。
+
+同时修掉同一处的三个连带问题：`host_exec local:true` 不再把远端副本当本机 `cwd`
+（以前只报一句与病因无关的 `LOCAL_PATH_WRONG_DIALECT`）；`host_exec` 的**相对** `cwd` 不再用
+`path.join` 拼 POSIX 副本根（Windows 上会得到 `\srv\app\…\src`，拼回去是个不存在的目录 ——
+白名单放行、命令却 `cd` 不进去）；回归用例在 `test/unit/worker-write-scope.test.cjs`
+的「声明根跟着落点走」一节。
+
+**未做（记录在案）**：worker 写出副本后，「撤回本轮」的账本仍按会话根记账（副本会被回收），
+远端 worker 写入的逐个文件回滚需要单独的设计 —— 不借这次改动顺带改撤回语义。
+另一个已知代价：`lsp` / `read_symbol` 现在落在**副本**的根上（以前是「文件在副本、根在会话副本」
+的错配，本来也命中不了）。好处是根与文件终于一致；代价是每个 role 副本可能各起一份 Language
+Server，且副本里没有 `node_modules` 时 ts/py 的 LSP 起不来。要不要为此加「LSP 留在会话副本」
+（需要 LSP 支持根 ≠ 文件目录）是另一个决定，不夹带在这次修复里。
+
 ## 11. 已定决策（2026-10-28）
 
 | # | 问题 | 决策 | 依据 |
