@@ -1647,6 +1647,25 @@
       ]
     },
     {
+      "prefix": "src/update-bootstrap/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/renderer/renderer-update.js",
+      "tests": [
+        "check:renderer"
+      ]
+    },
+    {
+      "prefix": "src/headless/desktop-turn.js",
+      "tests": [
+        "test:headless-desktop-turn",
+        "test:headless-desktop-ui"
+      ]
+    },
+    {
       "prefix": "src/main/tray-notify.js",
       "tests": [
         "test:phase5-handlers"

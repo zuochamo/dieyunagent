@@ -88,7 +88,7 @@ npm run test:rust-planner-smoke  # mock LLM + Gateway 端到端
 #### 完整发布
 
 ```bat
-cd d:\opencode\dieyunagent
+cd <仓库根>
 build-installer.bat 0.0.29
 ```
 
@@ -114,7 +114,7 @@ build-installer.bat 0.0.29
 #### 本机构建
 
 ```bash
-cd d:\opencode\dieyunagent
+cd <仓库根>
 npm run build:nsis     # 仅 PC 安装包
 npm run sync:updates   # 可选：同步到 updates-published/ 供本机静态服测试
 ```

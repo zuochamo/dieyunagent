@@ -68,7 +68,7 @@ flowchart LR
 
 | 文件                         | 作用                                                   |
 | -------------------------- | ---------------------------------------------------- |
-| `src/main.js`              | 极薄路由：`--update-bootstrap` 走安装引导，否则加载 `main-entry.js` |
+| `src/main.js`              | 极薄入口：装配路径后加载 `main-entry.js`（旧的 `--update-bootstrap` 独立窗口已删） |
 | `src/main-entry.js`        | 真正的 Electron 应用：窗口、托盘、IPC、Gateway 启动、更新、计划     |
 | `src/preload.js`           | `contextBridge` 暴露 `window.diecloud`，渲染进程唯一特权 API    |
 | `src/renderer/index.html`  | UI 壳；按顺序加载 compaction → planner（`../agent/`）→ agent-loop 模块 → `renderer.js` |
@@ -522,10 +522,10 @@ npm run build:nsis    # 仅 PC 安装包：dist/dieyunagent-Setup-x.y.z.exe + la
 npm run pack:deb:remote  # 仅 Ubuntu deb：跨机打到 Linux 构建机，产物拉回 dist/
 ```
 
-客户端默认 `UPDATE_URL`：`http://192.168.31.62:3099/`（`main-entry.js`）。
+客户端默认 `UPDATE_URL`：`http://192.168.31.62:3099/`（`src/deploy-config.js` 的 `BUILTIN_DEFAULTS.updates`，文件与环境变量可覆盖）。
 ### 11.3 安装体验
 
-下载完成后 `launchUpdateBootstrap()` 启独立引导进程静默跑 NSIS，避免主窗口卡死。
+下载完成后 `launchUpdateBootstrap()` 拉起**独立引导进程**（PowerShell + WinForms 进度窗），等主进程退出后再启动 NSIS 安装向导——主窗口不参与解压，卡死也不会把升级卡死。
 
 ---
 

@@ -142,7 +142,6 @@ flowchart TB
 ```mermaid
 flowchart LR
   mainjs["main.js"] -->|正常启动| entry["main-entry.js"]
-  mainjs -->|--update-bootstrap| bootstrap["update-bootstrap/"]
   entry --> preload["preload.js"]
   entry --> gw["gateway/server.js"]
   entry --> core["core-bridge → dieyun-core"]
@@ -729,7 +728,7 @@ flowchart LR
   DistMobile --> Y
   DistMobile --> COS
   Client[electron-updater] -->|UPDATE_URL| Y
-  Client -->|下载完成| Bootstrap[update-bootstrap/ 静默安装]
+  Client -->|下载完成| Bootstrap[update-bootstrap/launch.js → PowerShell 进度窗]
 ```
 
 | 步骤 | 命令 / 路径 |
@@ -740,7 +739,7 @@ flowchart LR
 | 仅内网发布 | `scripts\publish-updates-to-y.bat` |
 | 仅 COS 上传 | `node scripts\upload-updates-cos.mjs` |
 | 可选资源上传 | `npm run upload:optional-cos` |
-| 默认更新 URL | `http://192.168.31.62:3099/`（`main-entry.js`） |
+| 默认更新 URL | `http://192.168.31.62:3099/`（`src/deploy-config.js` 的 `BUILTIN_DEFAULTS.updates`） |
 
 ---
 
@@ -797,7 +796,7 @@ flowchart TB
 | `src/ssh/` | 远程 SSH 工作空间 |
 | `src/plans/` | 定时任务 |
 | `src/browser/` | 内嵌浏览器自动化 |
-| `src/update-bootstrap/` | 更新安装引导 |
+| `src/update-bootstrap/` | 更新安装引导（`launch.js` 起 PowerShell + WinForms 进度窗，`install-runner-script.js` 是窗口本身：尺寸/跟随主题的配色都在这里） |
 | `src/mcp/` | MCP 运行时 |
 | `src/lsp/` | 语言服务诊断 |
 | `src/git/worktree-service.js` | Planner Worker 隔离 |
