@@ -25,9 +25,7 @@ const {
   clipTextByLines,
   selectSectionsByPath,
   agentsRelativePath,
-  truncateAgentsMdByLines,
-  MAX_FILE_CHARS,
-  NEAR_LIMIT_CHARS
+  truncateAgentsMdByLines
 } = require('../agents-md');
 const { describeAgentHome } = require('../agent-home');
 const {
@@ -466,10 +464,8 @@ async function fetchAgentsMdBlock(snapshot, invokeRpc, userDataPath) {
   const { picked } = selectSectionsByPath(lightSections, pathHints);
   const stats = {
     fileChars: raw.length,
-    fileLimit: MAX_FILE_CHARS,
     sectionCount: allSections.length,
-    injectedCount: picked.length || lightSections.length,
-    nearLimit: raw.length >= NEAR_LIMIT_CHARS
+    injectedCount: picked.length || lightSections.length
   };
   // 头部固定文案长度用函数本身探测，避免这里再写一份字面量。
   const headerLen =

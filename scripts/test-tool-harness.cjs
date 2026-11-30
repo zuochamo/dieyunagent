@@ -529,6 +529,47 @@ async function main() {
   assert(amdOut.ok && amdOut.applied >= 1 && !amdOut.pending, 'agents_md propose writes via gateway');
   const written = fs.readFileSync(path.join(proposeWs, '.dieyun', 'AGENTS.md'), 'utf8');
   assert(written.includes('不要提交密钥'), 'AGENTS.md updated');
+  // 纯追加不删内容 → 不留备份，回执也不该声称删了什么
+  assert(!amdOut.sizeMeta.removedLines && !amdOut.sizeMeta.backupPath, 'append 不产生备份');
+  assert(/注入预算/.test(amdOut.message), '回执按注入预算报体积，而不是报文件字数上限');
+  assert(!/覆盖\/删除/.test(amdOut.message), 'append 回执不声称删了内容');
+
+  // 覆盖性写入（merge 一行换一行）：必须**先备份原文**，并把「删了 1 行」写进回执
+  await executeAgentsMdProposeMain(
+    proposeGw,
+    { section: 'gotchas', content: '- **KEY：只能走 safeStorage**' },
+    { workspacePath: proposeWs },
+    proposeUserData
+  );
+  const mergeOut = await executeAgentsMdProposeMain(
+    proposeGw,
+    {
+      section: 'gotchas',
+      action: 'merge',
+      anchor: '**KEY',
+      content: '- **KEY：只能走 safeStorage**（含加密文件路径）'
+    },
+    { workspacePath: proposeWs },
+    proposeUserData
+  );
+  assert(
+    mergeOut.ok && mergeOut.sizeMeta.removedLines === 1,
+    `merge 要报出被覆盖的行数：${JSON.stringify(mergeOut.sizeMeta)}`
+  );
+  const backupRel = String(mergeOut.sizeMeta.backupPath || '');
+  assert(
+    /^\.dieyun\/backup\/agents-md-\d{8}-[0-9a-f]{8}\.md$/.test(backupRel),
+    `备份路径形如 .dieyun/backup/agents-md-<ts>.md：${backupRel}`
+  );
+  const backupText = fs.readFileSync(path.join(proposeWs, backupRel), 'utf8');
+  assert(
+    backupText.includes('**KEY：只能走 safeStorage**') && !backupText.includes('含加密文件路径'),
+    '备份的是覆盖前原文'
+  );
+  assert(
+    /覆盖\/删除了 1 行/.test(mergeOut.message) && mergeOut.message.includes(backupRel),
+    '回执说清删了什么、备份在哪'
+  );
 
   await stop();
   console.log('ok tool-harness tests');

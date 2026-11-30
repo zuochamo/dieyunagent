@@ -1,21 +1,22 @@
 'use strict';
 
 /**
- * 项目地图（.dieyun/AGENTS.md）超限行为的不变量。
+ * 项目地图（.dieyun/AGENTS.md）写入安全的不变量。
  *
- * 背景（两次实测踩坑）：
+ * 历史（两次实测踩坑，都是「按字数上限硬裁」造成的）：
  * 1. 2026-10-18：`applySectionUpdates` 用 `out.slice(0, MAX_FILE_CHARS)` 硬切，切点落在
- *    gotchas 中间，把排在后面的 `changelog` 连 marker 一起切掉；而「腾空间」分支以
- *    `bodies.has('changelog')` 为前提 —— 轮转永久失效，之后每次维护只能再切一刀。
- * 2. 2026-10-19：改成「保 changelog、裁主体尾巴」后又过头了 —— 主体尾巴就是 gotchas，
- *    整段消失后 `bodies.has('gotchas')` 变 false，此后**所有 gotchas 更新被静默 skip**，
- *    且不会自愈。
+ *    gotchas 中间，把后面的 `changelog` 连 marker 一起切掉；而「腾空间」分支以
+ *    `bodies.has('changelog')` 为前提 —— 轮转永久失效。
+ * 2. 2026-10-19：改成「保 changelog、裁主体尾巴」又过头 —— 主体尾巴就是 gotchas，
+ *    整段消失后所有 gotchas 更新被静默 skip，且不会自愈。
  *
- * 现在守的是：**任何 section 的 marker 都不许消失**，超限只做段内行裁剪 + 省略提示。
+ * 2026-11-30：**字数上限本身被删除**（`MAX_FILE_CHARS`）。它守的不是任何真实约束：
+ * 真实约束是每轮的注入预算，超预算内容本来就由读侧按段裁剪。写入侧不再删内容，
+ * 只负责「覆盖了什么要说清 + 原文可回滚」（见 `agents-md-merge.test.cjs` 的回执用例）。
+ * 这份文件守的仍然是 marker 与段结构不消失，以及注入侧的按段配额。
  */
 
 const {
-  MAX_FILE_CHARS,
   CHANGELOG_MAX_ROWS,
   parseSections,
   parseChangelogTable,
@@ -40,7 +41,7 @@ function buildDoc(opts = {}) {
     '<!-- dieyun:section:overview status=stable -->',
     '## 项目概览',
     '',
-    '- 测试项目，用于验证截断行为',
+    '- 测试项目，用于验证写入安全',
     '',
     '<!-- dieyun:section:commands status=stable -->',
     '## 常用命令',
@@ -71,14 +72,10 @@ const APPEND_GOTCHA = [
   { section: 'gotchas', action: 'append', content: '- 新增一条坑：测试写入', confidence: 0.9 }
 ];
 
-describe('项目地图超限截断', () => {
-  it('超限后每个 section marker 都还在（含 gotchas）', () => {
+describe('写入不丢内容、段结构不消失', () => {
+  it('超大文件写入后每个 section marker 都还在（含 gotchas）', () => {
     const doc = buildDoc({ gotchas: 60 });
-    expect(doc.length).toBeGreaterThan(MAX_FILE_CHARS);
-
     const res = applySectionUpdates(doc, APPEND_GOTCHA, { source: 'agent' });
-    expect(res.truncated).toBe(true);
-    expect(res.content.length).toBeLessThanOrEqual(MAX_FILE_CHARS + 1);
 
     const ids = parseSections(res.content).map((s) => s.id);
     for (const id of ALL_SECTIONS) {
@@ -86,40 +83,30 @@ describe('项目地图超限截断', () => {
     }
   });
 
-  it('按行裁剪：不切半句，且被裁的段留省略提示', () => {
-    const doc = buildDoc({ gotchas: 60 });
+  it('三万字文件 append：旧内容与新内容都在（不再「裁剪到上限」）', () => {
+    const doc = buildDoc({ gotchas: 80 });
+    expect(doc.length).toBeGreaterThan(30000);
     const res = applySectionUpdates(doc, APPEND_GOTCHA, { source: 'agent' });
-    expect(res.content).toMatch(/本段已裁剪：省略 \d+ 行/);
-    const last = res.content.trimEnd().split('\n').pop();
-    expect(last.length).toBeLessThan(2000);
+
+    expect(res.content).toContain('新增一条坑：测试写入');
+    expect(res.content).toContain('坑 0：');
+    expect(res.content).toContain('坑 79：');
+    expect(res.content.length).toBeGreaterThan(doc.length); // 只增不减
+    expect(res.removedLines).toBe(0);
+    expect(res.content).not.toMatch(/本段已裁剪/);
   });
 
-  it('维护记录轮转到最近若干条，不占满磁盘上限', () => {
+  it('维护记录轮转到最近若干条（审计不是知识）', () => {
     const doc = buildDoc({ gotchas: 20, changelogRows: 40 });
     const res = applySectionUpdates(doc, APPEND_GOTCHA, { source: 'agent' });
     const cl = parseSections(res.content).find((s) => s.id === 'changelog');
     const rows = parseChangelogTable(cl.body).rows;
     expect(rows.length).toBeLessThanOrEqual(CHANGELOG_MAX_ROWS + 1); // +1 = 本次追加
+    expect(res.changelogTrimmed).toBe(true);
   });
 
-  it('截断后仍可继续维护：gotchas 更新能落盘', () => {
-    const doc = buildDoc({ gotchas: 60 });
-    const first = applySectionUpdates(doc, APPEND_GOTCHA, { source: 'agent' });
-    expect(first.truncated).toBe(true);
-
-    const second = applySectionUpdates(
-      first.content,
-      [{ section: 'gotchas', action: 'append', content: '- 第二轮新增的坑：不应被丢弃', confidence: 0.9 }],
-      { source: 'agent' }
-    );
-    expect(second.changelogRecreated).toBe(false);
-    expect(second.content).toContain(CHANGELOG_MARKER);
-    expect(second.content).toContain('第二轮新增的坑');
-    expect(second.content.length).toBeLessThanOrEqual(MAX_FILE_CHARS + 1);
-  });
-
-  it('changelog 已被切掉时能重建该 section', () => {
-    const broken = buildDoc({ gotchas: 60, includeChangelog: false });
+  it('changelog 段被手写文件弄丢时能重建该 section', () => {
+    const broken = buildDoc({ gotchas: 20, includeChangelog: false });
     expect(broken).not.toContain(CHANGELOG_MARKER);
 
     const res = applySectionUpdates(broken, APPEND_GOTCHA, { source: 'agent' });
@@ -129,7 +116,22 @@ describe('项目地图超限截断', () => {
     expect(ids).toContain('changelog');
   });
 
-  it('truncateAgentsMdByLines 只丢整行', () => {
+  it('连续写入不会因为体积而丢上一次的内容', () => {
+    const doc = buildDoc({ gotchas: 60 });
+    const first = applySectionUpdates(doc, APPEND_GOTCHA, { source: 'agent' });
+    const second = applySectionUpdates(
+      first.content,
+      [{ section: 'gotchas', action: 'append', content: '- 第二轮新增的坑：不应被丢弃', confidence: 0.9 }],
+      { source: 'agent' }
+    );
+    expect(second.changelogRecreated).toBe(false);
+    expect(second.content).toContain(CHANGELOG_MARKER);
+    expect(second.content).toContain('新增一条坑：测试写入');
+    expect(second.content).toContain('第二轮新增的坑');
+    expect(second.removedLines).toBe(0);
+  });
+
+  it('truncateAgentsMdByLines 只丢整行（仓库根 AGENTS.md 的注入裁剪仍用它）', () => {
     const src = ['aaaa', 'bbbb', 'cccc', 'dddd'].join('\n');
     const cut = truncateAgentsMdByLines(src, 12);
     expect(cut.truncated).toBe(true);

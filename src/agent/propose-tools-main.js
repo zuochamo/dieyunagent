@@ -6,12 +6,13 @@ const {
   agentsRelativePath,
   agentsMetaRelativePath,
   agentsDraftRelativePath,
+  agentsBackupDir,
   contentHash,
   defaultMeta,
   normalizeMeta,
-  EDITABLE_SECTION_IDS,
-  MAX_FILE_CHARS
+  EDITABLE_SECTION_IDS
 } = require('../agents-md');
+const { getAgentLimits } = require('./agent-limits');
 const { readAgentsMdPrefs } = require('./agents-md-prefs');
 const { changeReceipt, fingerprintText } = require('./change-receipt');
 
@@ -62,6 +63,38 @@ async function ensureAgentsMdFile(gateway, ctx) {
   return template;
 }
 
+/**
+ * 写入回执（模型可读的**唯一**措辞）。
+ *
+ * 三件事必须出现在回执里：当前体积 vs 注入预算（超了就是白写）、这次覆盖/删了多少行
+ * 及动了哪几段、原文备份在哪。少了后两项，一次「小 append」顺手覆盖掉 40 行 gotchas
+ * 会表现成完全成功的操作 —— 模型没有任何理由据此收敛（2026-11-30 复核）。
+ */
+function buildAgentsMdReceipt(appliedCount, sizeMeta) {
+  const length = Number(sizeMeta && sizeMeta.contentLength) || 0;
+  const budget = Number(sizeMeta && sizeMeta.injectBudget) || 0;
+  const bits = [
+    `已更新 AGENTS.md（${appliedCount} 条；当前 ${length.toLocaleString()} 字${
+      budget ? `，注入预算 ${budget.toLocaleString()} 字` : ''
+    }）`
+  ];
+  const removedLines = Number(sizeMeta && sizeMeta.removedLines) || 0;
+  const backupPath = String((sizeMeta && sizeMeta.backupPath) || '').trim();
+  if (removedLines > 0) {
+    const bySection = ((sizeMeta && sizeMeta.removed) || [])
+      .map((r) => `${r.section} ${r.droppedLines} 行`)
+      .join('、');
+    bits.push(
+      `本次覆盖/删除了 ${removedLines} 行${bySection ? `（${bySection}）` : ''}` +
+        (backupPath ? `，原文已备份 ${backupPath}` : '')
+    );
+  }
+  if (budget && length > budget) {
+    bits.push('已超出注入预算：超出部分后续轮次进不了上下文，下次请先合并同主题条目（merge + anchor）或整段重写');
+  }
+  return bits.join('；');
+}
+
 async function executeAgentsMdProposeMain(gateway, args, ctx = {}, userDataPath = '') {
   const a = args || {};
   const section = String(a.section || '').trim();
@@ -110,11 +143,13 @@ async function executeAgentsMdProposeMain(gateway, args, ctx = {}, userDataPath 
       message: (why && why.reason) || '变更已存在或置信度过低，已跳过'
     };
   }
+  const limits = getAgentLimits(userDataPath);
   const sizeMeta = {
-    nearLimit: !!merged.nearLimit,
-    truncated: !!merged.truncated,
     contentLength: merged.contentLength || String(merged.content || '').length,
-    maxChars: merged.maxChars || MAX_FILE_CHARS
+    injectBudget: Number(limits.agentsMdMaxChars) || 0,
+    removed: merged.removed || [],
+    removedLines: Number(merged.removedLines) || 0,
+    backupPath: merged.backupPath || ''
   };
 
   if (prefs.mode === 'draft-only') {
@@ -176,6 +211,27 @@ async function executeAgentsMdProposeMain(gateway, args, ctx = {}, userDataPath 
     };
   }
 
+  if (sizeMeta.backupPath) {
+    // 这次写入会让既有文字消失（merge 覆盖 / replace 重写 / 去重）→ 先留原文，破坏性操作必须可回滚。
+    // 目录要先建：`fs.write_file` 只在**本机**分支 mkdir，SSH/SFTP 分支不建父目录 ——
+    // 少了这一步，远端工作区的第一次覆盖写入会以「备份失败」告终（fail-closed 反而挡住正常写入）。
+    await gateway
+      .invokeRpc('fs.mkdir', withWs({ dirPath: agentsBackupDir() }, ctx))
+      .catch(() => {});
+    // 备份失败就不写：宁可不改，也不能一边删内容一边报「已备份」。
+    const bk = await gwWriteText(gateway, sizeMeta.backupPath, before, ctx).catch((err) => ({
+      ok: false,
+      error: err && err.message
+    }));
+    if (!bk || bk.ok === false) {
+      return {
+        ok: false,
+        error: `备份原文失败，未写入 AGENTS.md：${(bk && bk.error) || '未知错误'}`,
+        errorCode: 'BACKUP_FAILED',
+        retryable: true
+      };
+    }
+  }
   const wr = await gwWriteText(gateway, agentsRelativePath(), merged.content, ctx);
   if (wr && wr.ok === false) {
     return { error: wr.error || '写入 AGENTS.md 失败', errorCode: 'WRITE_FAILED', retryable: false };
@@ -197,9 +253,7 @@ async function executeAgentsMdProposeMain(gateway, args, ctx = {}, userDataPath 
     ok: true,
     applied: applied.length,
     sizeMeta,
-    message: `已更新 AGENTS.md（${applied.length} 条；当前 ${sizeMeta.contentLength}/${sizeMeta.maxChars} 字${
-      sizeMeta.nearLimit ? '，已接近上限，下次请先合并同主题条目' : ''
-    }）`,
+    message: buildAgentsMdReceipt(applied.length, sizeMeta),
     change: changeReceipt(userDataPath, {
       target: relSection,
       before: fingerprintText(before),

@@ -188,21 +188,28 @@ async function loadAgentsMdRecord(workspacePath) {
   return { content: content || '', exists, relativePath: AGENTS_MD_REL };
 }
 
+/**
+ * 写入后的提示。**不再有「字数上限/截断」这一档**（那份上限已删除，见 `agents-md.js`）：
+ * 现在值得提醒用户的只有两件事 —— 这次覆盖删了内容（原文备份在哪），以及文件已超出
+ * 注入预算（超出部分后续轮次进不了上下文，写进去等于白写）。
+ */
 function maybeWarnAgentsMdSize(meta) {
   if (!meta) return;
   const len = Number(meta.contentLength) || 0;
-  const max = Number(meta.maxChars) || 0;
-  const maxLabel = max ? (max % 1000 ? (max / 1000).toFixed(1) : String(max / 1000)) + 'k' : '';
-  if (meta.truncated) {
+  const budget = Number(meta.injectBudget) || 0;
+  const removedLines = Number(meta.removedLines) || 0;
+  const bySection = (meta.removed || []).map((r) => `${r.section} ${r.droppedLines} 行`).join('、');
+  if (removedLines > 0 && meta.backupPath) {
     showAgentToast(
-      '项目地图已截断',
-      `内容超过${maxLabel ? ` ${maxLabel}` : ''} 字符上限，部分正文可能已丢失。建议将稳定说明移到 docs/ 并精简 maintenance 记录。`,
-      { variant: 'warn' }
+      '项目地图已覆盖旧内容',
+      `本次改动覆盖/删除了 ${removedLines} 行${bySection ? `（${bySection}）` : ''}；原文已备份到 ${meta.backupPath}`,
+      { variant: 'info' }
     );
-  } else if (meta.nearLimit) {
+  }
+  if (budget && len > budget) {
     showAgentToast(
-      '项目地图接近上限',
-      `当前约 ${len.toLocaleString()} 字符${max ? `（上限 ${max.toLocaleString()}）` : ''}。维护记录会自动轮转，可考虑手动归档旧条目。`,
+      '项目地图已超出注入预算',
+      `当前约 ${len.toLocaleString()} 字，注入预算 ${budget.toLocaleString()} 字：超出部分后续轮次不会进上下文。建议合并同主题条目或整段重写。`,
       { variant: 'warn' }
     );
   }
@@ -210,11 +217,17 @@ function maybeWarnAgentsMdSize(meta) {
 
 function agentsMdSizeMetaFromMerged(merged) {
   return {
-    nearLimit: !!merged?.nearLimit,
-    truncated: !!merged?.truncated,
     contentLength: merged?.contentLength || String(merged?.content || '').length,
-    maxChars: Number(merged?.maxChars) || 0
+    injectBudget: Number(merged?.injectBudget) || agentsMdInjectBudget(),
+    removed: merged?.removed || [],
+    removedLines: Number(merged?.removedLines) || 0,
+    backupPath: merged?.backupPath || ''
   };
+}
+
+/** 注入预算（唯一来源 `agent-limits.agentsMdMaxChars`，经 agent-bundle 投影到 CTX_LIMITS）。 */
+function agentsMdInjectBudget() {
+  return Number(typeof CTX_LIMITS !== 'undefined' && CTX_LIMITS && CTX_LIMITS.AGENTS_MD_MAX) || 0;
 }
 
 async function applyAgentsMdUpdates(content, updates, source) {
@@ -268,8 +281,31 @@ async function assertAgentsMdWorkspaceMatch(expectedPath) {
   }
 }
 
-async function commitAgentsMdContent(content, workspacePath) {
+async function commitAgentsMdContent(content, workspacePath, opts = {}) {
   await assertAgentsMdWorkspaceMatch(workspacePath);
+  // 有 `backupPath` = 这次写入会覆盖/删除既有内容（路径由 Main 的 applySectionUpdates 给出，
+  // 格式只在 agents-md.js 构造一份）。备份失败就不写：宁可不改，也不能删了内容又没有原文。
+  const backupPath = String(opts.backupPath || '').trim();
+  if (backupPath && typeof opts.before === 'string' && opts.before.trim()) {
+    // 目录要先建：`fs.write_file` 只在本机分支 mkdir，SSH 分支不建父目录 ——
+    // 少了这一步，远端工作区第一次覆盖写入会以「备份失败」告终（fail-closed 反而挡住正常写入）。
+    // 目录名从 Main 给的备份路径里取（路径格式只在 agents-md.js 构造一份，这里不重写格式）。
+    const backupDir = backupPath.replace(/\/[^/]+$/, '');
+    try {
+      await gatewayCall('fs.mkdir', {
+        dirPath: backupDir,
+        ...(workspacePath ? { runWorkspaceRoot: String(workspacePath) } : {})
+      });
+    } catch {
+      // 建目录失败不在这里判死：真正的判据是下面备份写成功没有
+    }
+    const bk = await writeWorkspaceTextFile(backupPath, opts.before, workspacePath);
+    if (!bk || bk.ok === false) {
+      const err = new Error(`备份原文失败，未写入 AGENTS.md（${(bk && bk.error) || '未知错误'}）`);
+      err.code = 'AGENTS_MD_BACKUP_FAILED';
+      throw err;
+    }
+  }
   const wr = await writeWorkspaceTextFile(AGENTS_MD_REL, content, workspacePath);
   if (!wr || wr.ok === false) {
     const err = new Error((wr && wr.error) || '写入 AGENTS.md 失败');
@@ -313,12 +349,14 @@ function showAgentsMdPreviewOverlay(proposal) {
   if (metaEl) {
     const src = p.source ? `来源：${p.source}` : '';
     const cnt = Array.isArray(p.updates) ? ` · ${p.updates.length} 条变更` : '';
+    const warn = p.sizeMeta || {};
+    const removedLines = Number(warn.removedLines) || 0;
     let extra = '';
-    const warn = p.sizeMeta;
-    const maxChars = Number(warn?.maxChars) || 0;
-    const maxLabel = maxChars ? (maxChars % 1000 ? (maxChars / 1000).toFixed(1) : String(maxChars / 1000)) + 'k' : '';
-    if (warn?.truncated) extra = ` · ⚠ 将超过${maxLabel ? ` ${maxLabel}` : ''} 上限并截断`;
-    else if (warn?.nearLimit) extra = ` · ⚠ 接近${maxLabel ? ` ${maxLabel}` : ''} 上限（${Number(warn.contentLength || 0).toLocaleString()} 字符）`;
+    if (removedLines > 0) {
+      extra = ` · ⚠ 将覆盖/删除 ${removedLines} 行（原文会先备份到 ${warn.backupPath}）`;
+    } else if (Number(warn.injectBudget) && Number(warn.contentLength) > Number(warn.injectBudget)) {
+      extra = ` · ⚠ 已超出注入预算（${Number(warn.contentLength).toLocaleString()}/${Number(warn.injectBudget).toLocaleString()} 字），超出部分不会进上下文`;
+    }
     metaEl.textContent = `${src}${cnt}${extra}`;
   }
   overlay.hidden = false;
@@ -331,9 +369,12 @@ function hideAgentsMdPreviewOverlay() {
 
 async function acceptPendingAgentsMdProposal() {
   if (!pendingAgentsMdProposal) return { ok: false };
-  const { after, workspacePath, sizeMeta } = pendingAgentsMdProposal;
+  const { after, before, workspacePath, sizeMeta } = pendingAgentsMdProposal;
   try {
-    await commitAgentsMdContent(after, workspacePath);
+    await commitAgentsMdContent(after, workspacePath, {
+      before,
+      backupPath: sizeMeta && sizeMeta.backupPath
+    });
   } catch (err) {
     showAgentToast('项目地图未更新', err.message || String(err), { variant: 'warn' });
     return { ok: false, error: err.message || String(err) };
@@ -396,7 +437,15 @@ async function proposeAgentsMdUpdates(updates, source, workspacePath) {
   const merged = await applyAgentsMdUpdates(rec.content, normalized, source || 'propose');
   const applied = merged.applied || [];
   if (!applied.length) {
-    return { ok: true, applied: 0, message: '变更已存在或置信度过低，已跳过' };
+    // 原因由 Main 的 applySectionUpdates 给（缺 marker / anchor 未命中 / 置信度低都各有说法），
+    // 这里不许再自己编一句「变更已存在或置信度过低」—— 那会把「没有 marker」误诊成「重复了」。
+    const why = (merged.skipped || [])[0];
+    return {
+      ok: true,
+      applied: 0,
+      skipped: merged.skipped || [],
+      message: (why && why.reason) || '变更已存在或置信度过低，已跳过'
+    };
   }
   const sizeMeta = agentsMdSizeMetaFromMerged(merged);
 
@@ -435,7 +484,10 @@ async function proposeAgentsMdUpdates(updates, source, workspacePath) {
   }
 
   try {
-    await commitAgentsMdContent(merged.content, workspacePath);
+    await commitAgentsMdContent(merged.content, workspacePath, {
+      before: rec.content,
+      backupPath: sizeMeta.backupPath
+    });
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }

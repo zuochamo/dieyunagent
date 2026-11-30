@@ -476,8 +476,24 @@ Main 定时器（intervalHours，档位清单由 Main 经设置 IPC 下发；启
 | 设置 | 行为 |
 |------|------|
 | `off` | 不生成提案；prompt 里也要求 `agents_updates` 为空 |
-| `draft-only` | 写入 `.dieyun/agents-pending.json`，等用户确认 |
-| `preview` / 自动 | 校验后直接落盘 |
+| `draft-only` | 写 `.dieyun/agents-draft.md`（before/after 全文 + 本批变更），**不动** AGENTS.md，等用户看 |
+| `preview` | 写 `.dieyun/agents-pending.json` 并弹 Diff 预览，采纳才落盘 |
+| 自动 | 校验后直接落盘 |
+
+**写入语义（2026-11-30 起）**：
+
+- **没有文件字数上限**。原先的 `MAX_FILE_CHARS = 24000` 已删除：真实约束是每轮注入预算
+  （`agent-limits.agentsMdMaxChars`，按段分配，见 `system-prompt-prep.js#lightAgentsMdContent`）。
+  24000 与 13500 之间那段内容本来就永远进不了上下文，写入侧却以为「没满，可以继续 append」；
+  超预算内容交给读侧按段裁剪，写入只负责「不丢东西」。
+- **覆盖前先备份**：只要这次写入会让既有文字消失（merge 覆盖一条、replace 整段重写、去重），
+  先把原文写到 `.dieyun/backup/agents-md-<YYYYMMDD>-<原文短哈希>.md`（按内容命名：
+  同一份原文重复备份不涨文件、不同原文不互相覆盖，且网关没有删除能力也不会无限增长），
+  备份失败就不写。
+- **回执说清三件事**：当前体积 vs 注入预算、这次覆盖/删了多少行（按段）、备份在哪。
+  少了后两项，一次「小 append」顺手覆盖掉 40 行 gotchas 会表现成完全成功的操作。
+- **没有 `dieyun:section` 标记的文件写不了**：`applySectionUpdates` 直接回「没有 marker」的原因
+  （以前会被兜底文案误报成「变更已存在或置信度过低」，模型据此反复重试）。
 
 ### 6.5 会话溯源、遗忘与账本自愈
 

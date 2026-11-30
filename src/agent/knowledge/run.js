@@ -13,7 +13,6 @@
  */
 
 const projectMemoryFile = require('../project-memory-file');
-const { MAX_FILE_CHARS: AGENTS_MD_FILE_MAX_CHARS } = require('../../agents-md');
 const { buildKnowledgeSystemPrompt, agentsPressureNote } = require('./prompt');
 const {
   compactPlain,
@@ -97,8 +96,12 @@ async function gatherPeriodicCorpus(ctx, settings, limits) {
   if (scopes.agents !== false && ctx.workspacePath && ctx.readAgentsMdPrefs().mode !== 'off') {
     const full = await readWorkspaceText(ctx, 'AGENTS.md', 96000);
     if (full && full.trim()) {
+      // 语料切片（归纳器自己能读多少）与注入预算（后续轮次能看见多少）是两个数：
+      // 压力提示讲的是后者 —— 写进去但进不了上下文，等于白写。
       const maxChars = Number(limits.knowledgeAgentsMaxChars) || 12000;
-      parts.push(`【当前 AGENTS.md】\n${full.slice(0, maxChars)}${agentsPressureNote(full, AGENTS_MD_FILE_MAX_CHARS)}`);
+      parts.push(
+        `【当前 AGENTS.md】\n${full.slice(0, maxChars)}${agentsPressureNote(full, limits.agentsMdMaxChars)}`
+      );
     }
   }
 
@@ -131,7 +134,7 @@ async function runTaskMaintenance(ctx, payload = {}) {
     const full = await readWorkspaceText(ctx, 'AGENTS.md', 96000);
     const maxChars = Number(limits.knowledgeAgentsMaxChars) || 12000;
     agentsContext = full.slice(0, maxChars);
-    agentsPressure = agentsPressureNote(full, AGENTS_MD_FILE_MAX_CHARS);
+    agentsPressure = agentsPressureNote(full, limits.agentsMdMaxChars);
   }
 
   const sourceLabel =

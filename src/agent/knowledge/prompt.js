@@ -10,9 +10,6 @@
  * 纯搬移（2026-11-21）：逻辑一行没改，`knowledge-maintainer.js` 继续再导出。
  */
 
-// AGENTS.md 的体积上限只有一个来源：`agents-md.js` 的 `MAX_FILE_CHARS`。
-const { MAX_FILE_CHARS: AGENTS_MD_FILE_MAX_CHARS } = require('../../agents-md');
-
 /**
  * scope 分流规则 + 项目条目的落点。两个 prompt（完整 / 收尾）共用同一份：
  * 项目记忆是仓库里的文件而不是库，写法要按「人也会读」来要求。
@@ -33,7 +30,7 @@ const UNIFIED_KNOWLEDGE_SCHEMA = `只输出 JSON，不要 Markdown 包裹或额�
  * 同主题合并的唯一可执行路径（merge + anchor）。
  *
  * 不给这条引导，后台归纳器只会 append —— 实测某项目文件在一天内被加了 20 条，
- * 其中 CameraCut 同主题重复两次，直接把文件顶到 24000 上限、要靠人工压。
+ * 其中 CameraCut 同主题重复两次，直接顶到旧的字数上限、要靠人工压。
  * 措辞与 `tool-catalog.js` 的 agents_md_propose 描述保持一致。
  */
 const AGENTS_MERGE_RULE =
@@ -42,14 +39,22 @@ const AGENTS_MERGE_RULE =
   '确实没有同主题条目时才用 action:"append"；整段重写用 action:"replace"。\n';
 
 /**
- * 给归纳器一个体积感。没有这句，它不知道自己在往一个快写满的文件里塞东西，
- * 于是照旧 append（实测正是这条路径把文件顶到 24000）。
+ * 给归纳器一个体积感。没有这句，它不知道自己在往一个已经装不下的文件里塞东西，
+ * 于是照旧 append（实测正是这条路径把文件顶到过旧的字数上限）。
+ *
+ * 口径是**注入预算**（`agent-limits.agentsMdMaxChars`），不是「文件字数上限」——
+ * 后者已删除：文件可以长，但超出预算的部分后续轮次进不了上下文，写进去等于白写。
+ * @param {string} content 文件全文
+ * @param {number} injectBudget 每轮注入预算（字符）
  */
-function agentsPressureNote(content, maxChars) {
+function agentsPressureNote(content, injectBudget) {
   const len = String(content || '').length;
-  const limit = Number(maxChars) || AGENTS_MD_FILE_MAX_CHARS;
-  if (len < limit * 0.75) return '';
-  return `\n⚠ 当前已约 ${len} 字（上限 ${limit}，接近写满）：本次 agents_updates 只做合并（merge），不要 append 新增条目。`;
+  const limit = Number(injectBudget) || 0;
+  if (!limit || len <= limit) return '';
+  return (
+    `\n⚠ 当前已 ${len} 字，超出注入预算 ${limit} 字：**超出部分后续轮次不会进上下文**。` +
+    '本次 agents_updates 只做合并（merge）与整段重写（replace），不要 append 新增条目。'
+  );
 }
 
 /**
