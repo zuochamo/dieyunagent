@@ -31,6 +31,12 @@ pub struct ReviewResult {
     pub accepted: bool,
     pub retry: Vec<Value>,
     pub notes: String,
+    /// 验收模型**没有给出判定**（输出不可解析：空串 / 被截断 / 工具调用标记泄漏）。
+    ///
+    /// 与「判了未通过」不是一回事：前者是验收步骤本身失败，`accepted=false` 只是
+    /// 「拿不到明确的 true 不放行」的兜底，不能被读成「验收说这活没干好」。
+    #[serde(default)]
+    pub unusable: bool,
 }
 
 /// @contract Node 侧按字段读/写（`types/core-contracts.d.ts` 由它生成，字段漂了 `npm run check:js` 会红）

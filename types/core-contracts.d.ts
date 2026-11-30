@@ -132,6 +132,8 @@ export interface ReviewResult {
   accepted: boolean;
   retry: unknown[];
   notes: string;
+  /** 验收模型**没有给出判定**（输出不可解析：空串 / 被截断 / 工具调用标记泄漏）。  与「判了未通过」不是一回事：前者是验收步骤本身失败，`accepted=false` 只是 「拿不到明确的 true 不放行」的兜底，不能被读成「验收说这活没干好」。 */
+  unusable?: boolean;
 }
 
 /** 来自 `crates/dieyun-runtime/src/planner/types.rs`（Rust `WorkerResultInput`）。 */

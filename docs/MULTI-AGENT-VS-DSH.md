@@ -108,6 +108,26 @@
 
 ---
 
+### 4.7 验收轮的人格：不许把执行者人格拼进验收请求
+
+验收请求**没有** `tools` 字段；拼上 `sys_content`（「你有 host_exec / fs_edit，按这些格式调用」）后，
+验收模型想「自己跑一遍测试确认」时只能把工具调用**当正文**吐出来 —— 半截标记文本既不是 JSON、
+也没有 `accepted`，`parse_review_content` 判「未通过且没点名重试项」，用户看到的就是
+「验收给了一段损坏的工具调用文本，也没点名可重试的子任务」（2026-12-01 现场。
+2026-11-19 汇总轮连中四例已修过一次，验收轮漏了）。
+
+现口径（`crates/dieyun-runtime/src/planner/prompts.rs` + `run.rs`）：
+
+- 验收用 `REVIEW_SYSTEM` 这一段**专门人格**，`build_review_llm_body` 签名里没有 `sys_content`；
+  人格里明说「你没有工具，正文出现工具调用标记即无效、必须重写」。
+- `parse_review_content` 把「**没给判定**」（无 `accepted` 键：空串 / 截断 / 标记泄漏）与
+  「判了未通过」分开（`ReviewResult::unusable`）；前者先按 `REVIEW_REPAIR_USER` 重问一次
+  （原样带上上一轮输出），仍没判定才如实标「验收环节缺失」。**没判定的载荷一律不采信**，
+  包括它自带的 `retry` —— 不能拿一份自己都没下结论的载荷去起一整批 worker。乱码也不许当
+  `notes` 进交付正文，原始片段只进 trace，供诊断。
+
+---
+
 ## 5. 两边的真实强弱（写在这里，免得自我安慰）
 
 **叠云强在**：写入隔离（worktree + 写作用域）、验收（REVIEW + best-of-N）、可恢复（断点跳过已完成）、

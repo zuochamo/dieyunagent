@@ -155,10 +155,11 @@ impl PlannerRunManager {
                             "llmBody".into(),
                             build_review_llm_body(
                                 &run.params.model,
-                                &run.params.sys_content,
                                 plan,
                                 &results_json,
                                 &wt_ctx,
+                                run.review_repair_attempt,
+                                &run.last_review_raw,
                             ),
                         );
                     }

@@ -1146,10 +1146,23 @@ async function runRustPlannerPipeline(deps, payload, opts = {}) {
           bridge
         );
         // 验收轮要的是 JSON：只回思考就等于没给判定。这里**不塞标签文本**（会被当 JSON 解析），
-        // 只留一条可对照的诊断 —— 真正的兜底是 core 侧「不采信未通过验收」的既有语义。
+        // 只留一条可对照的诊断 —— 真正的兜底是 core 侧「不采信未通过验收」的既有语义，
+        // 「没给判定要不要重问」也由 core 决定（`handle_review_llm`）。
         if (!String(content || '').trim() && String(reasoning || '').trim()) {
           console.warn(
             '[dieyun:planner] 验收轮上游只回了思考（content 为空），本轮判定按「未给出结论」处理'
+          );
+        } else if (
+          roundText.replyHasToolCallMarkup(String(content || '')) &&
+          // 只是少打假警报（模型在 notes 里引用一段标记不该报警）：判「有没有判定」的
+          // 唯一来源仍在 core（`parse_review_content` 的 `unusable`）。
+          !/"accepted"\s*:/.test(String(content || ''))
+        ) {
+          // 与汇总轮同一种泄漏形态：请求里没有 tools，模型却按执行者人格吐工具调用标记。
+          // 原始片段必须打出来 —— 没有它，「验收为什么没给结论」只能靠猜。
+          console.warn(
+            '[dieyun:planner] 验收轮正文含工具调用标记（没有 accepted 判定）。原始前 200 字：' +
+              JSON.stringify(String(content || '').slice(0, 200))
           );
         }
         phase = await bridge.invoke(

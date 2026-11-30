@@ -415,24 +415,33 @@ pub fn parse_review_content(content: &str) -> ReviewResult {
         .as_ref()
         .and_then(|p| p.get("review").filter(|v| v.is_object()))
         .or(parsed.as_ref());
-    let accepted = scope
-        .and_then(|p| p.get("accepted"))
-        .map(is_truthy)
-        .unwrap_or(false);
+    let verdict = scope.and_then(|p| p.get("accepted"));
+    // 连 `accepted` 键都没有 ⇒ 验收模型**没给判定**（空串 / 截断 / 把工具调用当正文吐）。
+    // 这与「判了 false」必须分开：前者要重问，后者的 notes/retry 才是有效结论。
+    let unusable = verdict.is_none();
+    let accepted = verdict.map(is_truthy).unwrap_or(false);
     let retry = scope
         .and_then(|p| p.get("retry"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let notes = scope
-        .and_then(|p| p.get("notes"))
-        .and_then(|v| v.as_str())
-        .unwrap_or(content)
-        .to_string();
+    let notes = if unusable {
+        // 原始文本（常常是半截工具调用标记）不能当「验收说明」交给用户：
+        // 它会原样出现在交付正文里，看着像系统坏了却又不提供任何结论。
+        // 诊断用的原始片段由调用方写进 trace。
+        String::new()
+    } else {
+        scope
+            .and_then(|p| p.get("notes"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(content)
+            .to_string()
+    };
     ReviewResult {
         accepted,
         retry,
         notes,
+        unusable,
     }
 }
 
@@ -532,18 +541,32 @@ mod tests {
         );
         assert!(!stringified.accepted, "字符串 \"false\" 不是通过");
         assert_eq!(stringified.retry.len(), 1, "不通过时 retry 必须留着");
+        assert!(!stringified.unusable, "给了 accepted 键就是给了判定");
 
         let nested = parse_review_content(r#"{"review":{"accepted":false}}"#);
         assert!(!nested.accepted, "嵌套形状也要认");
+        assert!(!nested.unusable);
 
         let zero = parse_review_content(r#"{"accepted":0}"#);
         assert!(!zero.accepted);
+        assert!(!zero.unusable, "0 是明确的不通过，不是没给判定");
 
+        // 没有 accepted 键 = 验收模型**没给判定**（空串 / 被截断 / 工具调用当正文吐）：
+        // 这种情况要重问，且原始文本不许当「验收说明」交给用户。
         let prose = parse_review_content("我觉得这版还差点意思。");
         assert!(!prose.accepted, "没有 JSON 就不是明确通过");
+        assert!(prose.unusable);
+        assert!(prose.notes.is_empty(), "乱码/散文不许当验收说明");
+
+        let markup = parse_review_content(
+            "<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name=\"host_exec\">{\"command\":\"npm test\"}",
+        );
+        assert!(markup.unusable, "工具调用标记泄漏 = 没给判定");
+        assert!(markup.notes.is_empty());
 
         let ok = parse_review_content(r#"{"accepted":true,"retry":[]}"#);
         assert!(ok.accepted);
+        assert!(!ok.unusable);
     }
 
     #[test]

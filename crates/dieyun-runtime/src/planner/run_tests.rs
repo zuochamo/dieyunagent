@@ -850,6 +850,220 @@ fn synthesize_system_prompt_is_not_the_agent_persona() {
     );
 }
 
+/// 回归（2026-12-01）：验收请求**不许**拼 agent 系统提示 —— 那会把工具调用诱成正文。
+///
+/// 现场：planner 的验收轮返回「一段损坏的工具调用文本」，既没有判定也没有点名重试项，
+/// 于是整轮被当成「验收未通过、无人可重试」交付。成因与 2026-11-19 汇总轮那四例同一形态
+/// （验收请求里没有 `tools`，人格却按「你有工具」写），当时修了汇总轮、验收轮漏了。
+#[test]
+fn review_system_prompt_is_not_the_agent_persona() {
+    let mgr = PlannerRunManager::default();
+    let start = mgr.start(sample_params()).unwrap();
+    let run_id = start["runId"].as_str().unwrap().to_string();
+    let plan_json = r#"{"planSummary":"s","subtasks":[{"id":"A1","worker":"A","title":"t","instruction":"do","expectedOutput":"done"}]}"#;
+    mgr.continue_run(
+        &run_id,
+        PlannerContinueInput {
+            step: "plan_llm".into(),
+            content: Some(plan_json.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let r = mgr
+        .continue_run(
+            &run_id,
+            PlannerContinueInput {
+                step: "worker_batch".into(),
+                worker_results: vec![WorkerResultInput {
+                    id: "A1".into(),
+                    worker: "A".into(),
+                    subagent_id: None,
+                    output: Some("改完了".into()),
+                    error: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(r["phase"], "need_review_llm", "{r}");
+    let sys = r["llmBody"]["messages"][0]["content"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        !sys.contains("sys"),
+        "验收 system 不许拼 sys_content（执行者人格会诱发工具调用当正文）：{sys}"
+    );
+    assert!(
+        sys.contains("没有工具"),
+        "必须明确告诉模型它没有工具、不许输出工具调用标记：{sys}"
+    );
+    assert!(
+        r["llmBody"].get("tools").is_none(),
+        "验收请求本来就带不了工具，人格却按「能调工具」写，就是这次事故的成因"
+    );
+}
+
+/// 回归（2026-12-01）：验收输出**没给判定**时要重问一次，而不是直接判「未通过、无人可重试」。
+#[test]
+fn unusable_review_output_is_asked_again_once() {
+    let mgr = PlannerRunManager::default();
+    let start = mgr.start(sample_params()).unwrap();
+    let run_id = start["runId"].as_str().unwrap().to_string();
+    let plan_json = r#"{"planSummary":"s","subtasks":[{"id":"A1","worker":"A","title":"t","instruction":"do","expectedOutput":"done"}]}"#;
+    mgr.continue_run(
+        &run_id,
+        PlannerContinueInput {
+            step: "plan_llm".into(),
+            content: Some(plan_json.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    mgr.continue_run(
+        &run_id,
+        PlannerContinueInput {
+            step: "worker_batch".into(),
+            worker_results: vec![WorkerResultInput {
+                id: "A1".into(),
+                worker: "A".into(),
+                subagent_id: None,
+                output: Some("改完了".into()),
+                error: None,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // 现场那一段：工具调用标记当正文吐，`accepted` 一个字都没有。
+    let garbled = "<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name=\"host_exec\">{\"command\":\"npm test\"}";
+    let again = mgr
+        .continue_run(
+            &run_id,
+            PlannerContinueInput {
+                step: "review_llm".into(),
+                content: Some(garbled.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        again["phase"], "need_review_llm",
+        "验收没给判定要重问一次，不许直接当「未通过」：{again}"
+    );
+    let msgs = again["llmBody"]["messages"].as_array().unwrap().clone();
+    assert_eq!(msgs.len(), 4, "重问要把上一轮原样带上 + 一条修复提示：{again}");
+    assert!(
+        msgs[2]["content"].as_str().unwrap_or("").contains("DSML"),
+        "上一轮原始输出要带给模型：{again}"
+    );
+    assert!(
+        msgs[3]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("重新输出一个 JSON"),
+        "修复提示要说清只补 JSON：{again}"
+    );
+    let trace = again["trace"].as_array().unwrap();
+    assert!(
+        trace.iter().any(|e| e["thought"]
+            .as_str()
+            .unwrap_or("")
+            .contains("验收输出不可用")),
+        "trace 要留下「验收步骤自己坏了」的事实 + 原始片段：{again}"
+    );
+    assert!(
+        trace.iter()
+            .any(|e| e["phase"].as_str().unwrap_or("").contains("重问")),
+        "重问要另起一张卡（同名两张卡会让人以为验收跑了两遍都没结论）：{again}"
+    );
+
+    // 再来一次仍是乱码：只重问一次，然后如实标「未给出判定」，且乱码不许进交付正文。
+    let done = mgr
+        .continue_run(
+            &run_id,
+            PlannerContinueInput {
+                step: "review_llm".into(),
+                content: Some(garbled.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(done["phase"], "need_synthesize_llm", "{done}");
+    let body = done["llmBody"]["messages"][1]["content"].as_str().unwrap_or("");
+    assert!(
+        body.contains("没有给出判定"),
+        "汇总提示词要说清是「验收没给判定」，不是「判了未通过」：{body}"
+    );
+    assert!(
+        !body.contains("【验收结论】未通过"),
+        "没给判定的验收不许被写成「未通过」：{body}"
+    );
+    assert!(!body.contains("DSML"), "乱码不许当验收说明进交付正文：{body}");
+}
+
+/// 回归（2026-12-01）：`retry` 有内容但没有 `accepted` 判定 ⇒ 仍算「没给判定」，不许据此派重试批。
+///
+/// 那份载荷自己都没下结论，却足够让 `build_retry_jobs` 起一整批 worker（新 worktree + 新循环预算）；
+/// 与此同时 trace/汇总还会说「验收没给出判定」—— 两套事实自相矛盾，钱也烧了。
+#[test]
+fn review_retry_without_verdict_does_not_dispatch() {
+    let mgr = PlannerRunManager::default();
+    let start = mgr.start(sample_params()).unwrap();
+    let run_id = start["runId"].as_str().unwrap().to_string();
+    let plan_json = r#"{"planSummary":"s","subtasks":[{"id":"A1","worker":"A","title":"t","instruction":"do","expectedOutput":"done"}]}"#;
+    mgr.continue_run(
+        &run_id,
+        PlannerContinueInput {
+            step: "plan_llm".into(),
+            content: Some(plan_json.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    mgr.continue_run(
+        &run_id,
+        PlannerContinueInput {
+            step: "worker_batch".into(),
+            worker_results: vec![WorkerResultInput {
+                id: "A1".into(),
+                worker: "A".into(),
+                subagent_id: None,
+                output: Some("做了一半".into()),
+                error: None,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let no_verdict = r#"{"retry":[{"worker":"A","subtaskIds":["A1"],"reason":"没做完"}],"notes":"再改改"}"#;
+    let first = mgr
+        .continue_run(
+            &run_id,
+            PlannerContinueInput {
+                step: "review_llm".into(),
+                content: Some(no_verdict.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(first["phase"], "need_review_llm", "{first}");
+    let second = mgr
+        .continue_run(
+            &run_id,
+            PlannerContinueInput {
+                step: "review_llm".into(),
+                content: Some(no_verdict.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        second["phase"], "need_synthesize_llm",
+        "没有 accepted 判定的 retry 不许派重试批：{second}"
+    );
+}
+
 /// 回归（2026-11-19）：验收判「未通过」但没点名重试项时，事实必须进 trace、也必须进汇总提示词。
 ///
 /// 以前 `accepted=false + retry=[]` 与「通过」走同一条路（直接汇总），汇总提示词里又没有

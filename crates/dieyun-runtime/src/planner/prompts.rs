@@ -48,9 +48,18 @@ pub const PLANNER_REPAIR_USER: &str = r#"上一轮输出无法解析为合法 JS
   ]
 }"#;
 
+/// 验收轮的 system prompt（**唯一的验收人格**）。
+///
+/// 与 `SYNTHESIZE_SYSTEM` 同一条规矩：这里**不许**拼 agent 的系统提示（`sys_content`）。
+/// 那是「你有 host_exec / fs_edit，按这些格式调用」的执行者人格，而验收请求里**没有** `tools`
+/// 字段 —— 验收本来就想「自己跑一遍测试确认」，于是模型只能把工具调用当正文吐出来：
+/// 半截标记文本（`<｜｜DSML｜｜ invoke name="host_exec"…`）既不是 JSON 也没有结论，
+/// `parse_review_content` 判 `accepted=false, retry=[]`，用户看到的就是
+/// 「验收给了一段损坏的工具调用文本，也没点名可重试的子任务」（2026-12-01 实测；
+/// 形态与 2026-11-19 汇总轮连中四例完全一致，当时修了汇总轮、验收轮漏了）。
 pub const REVIEW_SYSTEM: &str = r#"你是叠云 Agent 的规划师（验收）。根据子任务执行结果与 worktree 文件变更判断是否合格。
 
-输出纯 JSON：
+输出纯 JSON（不要 Markdown、不要解释、不要代码块）：
 {
   "accepted": true,
   "retry": [],
@@ -63,7 +72,18 @@ pub const REVIEW_SYSTEM: &str = r#"你是叠云 Agent 的规划师（验收）�
 验收规则：
 - 结合 worktreeChanges：若子任务声称改文件/跑命令，但对应 worker 的 worktree 无 diff，应 retry
 - 若 worktreeChanges.conflict 为 true，在 notes 中说明冲突路径
-- 仅有文字汇报、无文件改动时，按 expectedOutput 语义判断，勿因无 diff 一律判失败"#;
+- 仅有文字汇报、无文件改动时，按 expectedOutput 语义判断，勿因无 diff 一律判失败
+- 判「未通过」时必须在 retry 里点名要重跑的 worker 与 subtaskIds；确实无可重试项时 retry 留空，并在 notes 里写清还差什么
+- 你没有工具，也不能调用任何工具：跑测试、看文件都只能依据上面给出的结果与变更判断；
+  正文里出现工具调用标记（<|DSML|>、<tool_call>、<invoke>）即视为无效输出，必须重写"#;
+
+/// 验收输出不可用（没有 `accepted` 判定）时的**重问**提示。
+///
+/// 与计划修复（`PLANNER_REPAIR_USER`）同口径：一次重问就能把「没有结论」变成明确判定，
+/// 比直接交付「验收未通过、且不知道重试谁」诚实也便宜。
+pub const REVIEW_REPAIR_USER: &str = r#"上一轮没有给出可用的验收判定（可能是空输出、被截断，或混进了工具调用标记），无法据此验收。请**只**重新输出一个 JSON 对象，不要其它文字：
+{"accepted": true, "retry": [], "notes": "简要说明"}
+判未通过时：{"accepted": false, "retry": [{"worker": "A", "subtaskIds": ["A1"], "reason": "…"}], "notes": "…"}"#;
 
 /// 汇总轮的 system prompt（**唯一的汇总人格**）。
 ///
@@ -255,12 +275,18 @@ host_exec：每条命令尽量单一目的，避免一行过多 &&/||；改已�
     )
 }
 
+/// 验收请求体。**签名里没有 `sys_content`**：验收用 `REVIEW_SYSTEM` 这一段专门人格，
+/// 拼进 agent 系统提示会让模型改去调工具（原因见该常量的注释）。
+///
+/// `repair_attempt` / `last_raw`：上一轮没给出判定（空串 / 截断 / 工具调用标记）时把原样带上，
+/// 让它按 `REVIEW_REPAIR_USER` 只补一个 JSON —— 与计划修复同一手法。
 pub fn build_review_llm_body(
     model: &str,
-    sys_content: &str,
     plan: &Plan,
     results: &[Value],
     worktree_ctx: &Value,
+    repair_attempt: u32,
+    last_raw: &str,
 ) -> Value {
     let payload = json!({
         "planSummary": plan.plan_summary,
@@ -268,14 +294,26 @@ pub fn build_review_llm_body(
         "results": results,
         "worktreeChanges": worktree_ctx,
     });
+    let mut messages = vec![
+        json!({ "role": "system", "content": REVIEW_SYSTEM }),
+        json!({ "role": "user", "content": format!("请验收：\n```json\n{}\n```", serde_json::to_string_pretty(&payload).unwrap_or_default()) }),
+    ];
+    if repair_attempt > 0 {
+        // 空正文（上游只回思考）也要补这一条：重问时把「只输出 JSON」再钉一次，
+        // 否则发的是一模一样的请求，等于白烧一轮。
+        if !last_raw.trim().is_empty() {
+            let slice: String = last_raw.chars().take(2000).collect();
+            messages.push(json!({ "role": "assistant", "content": slice }));
+        }
+        messages.push(json!({ "role": "user", "content": REVIEW_REPAIR_USER }));
+    }
     json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": format!("{sys_content}\n\n{REVIEW_SYSTEM}") },
-            { "role": "user", "content": format!("请验收：\n```json\n{}\n```", serde_json::to_string_pretty(&payload).unwrap_or_default()) }
-        ],
-        "temperature": 0.2,
-        "max_tokens": 1024
+        "messages": messages,
+        "temperature": if repair_attempt == 0 { 0.2 } else { 0.05 },
+        // 1024 在「10 条子任务 + 每条一句 reason」时会把 JSON 截在半句上 —— 截断的 JSON
+        // 与工具调用泄漏同一个下场（没有 accepted，判不出谁该重试）。
+        "max_tokens": 2048
     })
 }
 
@@ -316,6 +354,17 @@ pub fn build_synthesize_llm_body(
             .join("\n")
     );
     let review_block = match review {
+        // 「验收没给判定」与「验收判了未通过」是两件事：前者是验收步骤自己坏了
+        // （空串 / 截断 / 工具调用标记泄漏），不能写成「验收未通过」，更不能写成已确认。
+        Some(r) if r.unusable => [
+            "【验收结论】验收步骤**没有给出判定**（模型输出不可用：空串、被截断或混进工具调用标记），\
+             因此本轮**未通过验收确认**。以下事实必须如实写进最终回复："
+                .to_string(),
+            "- 不得声称「已验收通过」「已验证通过」；请在「未完成/有风险」一节写明验收环节缺失。"
+                .to_string(),
+            "- 说明做了哪些改动与哪些自验（构建/测试/实测）已经跑过，哪些还没跑。".to_string(),
+        ]
+        .join("\n"),
         Some(r) if !r.accepted => {
             let mut lines = vec![
                 "【验收结论】未通过（accepted=false）。以下事实必须如实写进最终回复，\

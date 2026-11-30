@@ -23,6 +23,26 @@ pub(super) fn planner_max_tool_calls(params: &PlannerStartParams) -> u32 {
     params.max_tool_calls.filter(|&n| n > 0).unwrap_or(0)
 }
 
+/// 验收输出没有判定时最多重问几次。
+///
+/// 一次就够：判定缺失的成因是**通道形态**（模型把工具调用当正文吐 / 被截断），
+/// 重问一次要么给出 JSON，要么同一形态再来一遍 —— 再问只会多烧一轮 token。
+pub(super) const MAX_REVIEW_REPAIR: u32 = 1;
+
+/// trace 里带出去的**原始片段**（诊断用，不给人当结论读）。
+fn snippet_for_trace(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "(空)".to_string();
+    }
+    let slice: String = trimmed.chars().take(max_chars).collect();
+    if trimmed.chars().count() > max_chars {
+        format!("{slice}…")
+    } else {
+        slice
+    }
+}
+
 /// worker / explore 子循环的轮次预算：**只认宿主传的值**。
 ///
 /// 0 = 宿主没给（`PlannerStartParams.max_rounds` 缺省），Node 侧会把 0 当成「用
@@ -71,6 +91,10 @@ pub(super) struct PlannerRunState {
     pub(super) explore_skipped: bool,
     pub(super) results: Vec<WorkerResultInput>,
     pub(super) review: Option<ReviewResult>,
+    /// 验收输出**没给判定**（空串 / 截断 / 工具调用标记泄漏）时的重问次数（只允许再一次）。
+    pub(super) review_repair_attempt: u32,
+    /// 上一轮验收的原始输出（重问时原样交给模型，让它只补一个 JSON）。
+    pub(super) last_review_raw: String,
     pub(super) worker_retries: u32,
     pub(super) pending_worker_jobs: Vec<WorkerJobOut>,
     pub(super) standard_worker_jobs: Vec<WorkerJobOut>,
@@ -204,6 +228,8 @@ impl PlannerRunManager {
             explore_skipped,
             results: restored_results,
             review: None,
+            review_repair_attempt: 0,
+            last_review_raw: String::new(),
             worker_retries: 0,
             pending_worker_jobs: vec![],
             standard_worker_jobs: vec![],
@@ -454,8 +480,32 @@ impl PlannerRunManager {
         content: String,
     ) -> Result<Value, CoreError> {
         let review = parse_review_content(&content);
+        // 验收输出**没给判定**（空串 / 被截断 / 把工具调用当正文吐）⇒ 先重问一次。
+        // 以前直接落到「未通过 + 无重试项」，等于把一次可修的通道抖动写成「任务没做完」：
+        // 用户拿到的是「验收给了一段损坏的工具调用文本」，而且没人可重试。
+        if review.unusable && run.review_repair_attempt < MAX_REVIEW_REPAIR {
+            run.review_repair_attempt += 1;
+            run.last_review_raw = content.clone();
+            // 事实写在**已经发出的那张验收卡**上（它是「正在验收执行结果…」），
+            // 重问另起一张：两张同名同文案的卡会让人以为验收跑了两遍都没结论。
+            let note = format!(
+                "验收输出不可用（没有 accepted 判定，疑似被截断或混进工具调用标记），重问一次。原始片段：{}",
+                snippet_for_trace(&content, 400)
+            );
+            match run.trace.iter_mut().rev().find(|e| e.phase.contains("验收")) {
+                Some(card) => card.thought = note,
+                None => push_trace(run, "规划师 · 验收", note),
+            }
+            // 显式钉回验收步：`build_response` 是按 `phase` 决定发哪个 `llmBody` 的，
+            // 相位没对上（例如宿主重放时相位已前进）就会发出一份与 step 不匹配的请求体。
+            run.phase = InternalPhase::NeedReviewLlm;
+            push_trace(run, "规划师 · 验收（重问）", "重新要一次验收判定…");
+            return self.build_response(run);
+        }
         if let Some(last) = run.trace.last_mut() {
-            last.thought = if review.notes.is_empty() {
+            last.thought = if review.unusable {
+                "验收两次都没给出判定（输出不可用），按现有产出汇总".into()
+            } else if review.notes.is_empty() {
                 if review.accepted {
                     "验收通过".into()
                 } else {
@@ -471,7 +521,10 @@ impl PlannerRunManager {
             push_trace(run, "汇总", "验收通过，正在生成最终答复…");
             return self.build_response(run);
         }
-        if review.retry.is_empty() {
+        // `unusable` 一律不进派发：那份载荷自己都没给出判定（`{"retry":[…]}` 却缺
+        // `accepted` 也算），拿它去起一整批 worker（新 worktree + 新循环预算）等于按不可采信的
+        // 内容烧预算；同时 trace/汇总又会说「验收没给出判定」，两套事实自相矛盾。
+        if review.unusable || review.retry.is_empty() {
             // 验收判「未通过」却没点名要重跑谁 —— **不许**当成通过静默过去：
             // 以前它与「通过」走同一条路，汇总提示词里也看不到验收结论，于是坏产出
             // 被总结成「已完成」（2026-11-19 实测）。现在事实进 trace，并由汇总提示词
@@ -480,7 +533,11 @@ impl PlannerRunManager {
             push_trace(
                 run,
                 "汇总",
-                "验收未通过且未点名重试项：按现有产出汇总（最终答复里须如实交代未完成部分）",
+                if review.unusable {
+                    "验收未给出判定（输出不可用）：按现有产出汇总（最终答复里须如实交代验收环节缺失）"
+                } else {
+                    "验收未通过且未点名重试项：按现有产出汇总（最终答复里须如实交代未完成部分）"
+                },
             );
             return self.build_response(run);
         }
