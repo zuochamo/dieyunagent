@@ -642,6 +642,17 @@ async function runRustAgentLoop(opts) {
   /** 最近一轮的 usage（`agent.usage` 事件）：只为「空回复」诊断用，不参与任何判定 */
   /** @type {any} */
   let lastUsage = null;
+  /**
+   * 本轮 `agent.usage` 的原始载荷（含供应商口径的缓存字段）+ 实际模型。
+   *
+   * core 把 usage 作为**事件**回流（账本不带供应商口径，见 `agent/driver.rs`），宿主这一层
+   * 就是它唯一的转运点：不随 `llm_response` 一起交给下游，Renderer 的「本会话」
+   * （LLM 请求 / Token / 缓存命中率 / 模型用量，见 `renderer-agent-context-ui.js`）与 planner
+   * 的用量记账就永远读不到数 —— 面板上只剩 0 与破折号。**必须原样转发**，别在这里逐字段重建：
+   * 缓存命中率靠 `prompt_tokens_details.cached_tokens` 这类字段，重建就会丢。
+   * @type {{ usage: any, model: string } | null}
+   */
+  let roundUsage = null;
   const unsubscribeEvents =
     typeof bridge.onCoreEvent === 'function'
       ? bridge.onCoreEvent((event) => {
@@ -650,6 +661,10 @@ async function runRustAgentLoop(opts) {
           // 每轮 usage：core 以事件回流（账本不带供应商口径），成本统计只认这里
           if (event.type === 'agent.usage') {
             lastUsage = event.usage || null;
+            // 一轮只认最后一份（同轮图片重发会换成第二次请求，前一次被拒的用量不再计）
+            roundUsage = lastUsage
+              ? { usage: lastUsage, model: String(event.model || '') }
+              : null;
             if (event.usage) {
               try {
                 recordLlmUsage(event.usage, event.model || (startParams && startParams.model) || '');
@@ -744,6 +759,8 @@ async function runRustAgentLoop(opts) {
       await throwIfCancelled(bridge, runId, signal);
       deltaContent = '';
       deltaReasoning = '';
+      // 每轮清零：拿不到 usage 的轮次就报 0，不许把上一轮的数字重复计一次
+      roundUsage = null;
       onPhase('llm_request', { runId, model, round: llmRound });
 
       const method = pendingResults ? 'agent.run.tools' : 'agent.run.start';
@@ -803,13 +820,16 @@ async function runRustAgentLoop(opts) {
       const delegates = Array.isArray(phase && phase.delegates) ? phase.delegates : [];
       const needTools = !!phase && phase.phase === 'need_tools';
       // 本轮收尾：toolCalls>0 时 UI 把流式正文挂成轮次旁白，=0 时把回答区切到正文阶段。
+      // `usage` 随收尾一起发：这是「本会话」统计与 planner 用量的唯一数据来源（见 roundUsage
+      // 注释）。模型取 core 回流的实际模型（供应商可能回落到别的变体），拿不到才用请求模型。
       onPhase('llm_response', {
         runId,
         round: llmRound,
         toolCalls: needTools ? delegates.length : 0,
-        model,
+        model: (roundUsage && roundUsage.model) || model,
         content: deltaContent,
         reasoning: deltaReasoning,
+        usage: roundUsage ? roundUsage.usage : null,
         persistRound: true
       });
       llmRound += 1;

@@ -385,6 +385,72 @@ async function testEmptyRoundLogsUpstreamSwallow() {
 }
 
 /**
+ * usage 必须随 `llm_response` 交给宿主。
+ *
+ * 这是「上下文」面板「本会话」（LLM 请求 / 累计 Token / 输入输出 / 缓存命中率 / 模型用量）
+ * 与 planner 用量记账的**唯一**数据来源：core 只把 usage 作为 `agent.usage` 事件回流，
+ * 宿主这一层不转发，下游就永远读不到数 —— 面板上只剩 0 和破折号（2026-11-30 现场）。
+ *
+ * 两条口径一起钉住：
+ * 1. **原样**转发（缓存命中率靠 `prompt_tokens_details.cached_tokens` 这类字段，重建就丢）；
+ * 2. 每轮独立（上一轮的 usage 不许被下一轮重复计一次）。
+ */
+async function testUsageForwardedWithLlmResponse() {
+  const responses = [];
+  let round = 0;
+  const cachedUsage = {
+    prompt_tokens: 100,
+    completion_tokens: 50,
+    total_tokens: 150,
+    prompt_tokens_details: { cached_tokens: 40 }
+  };
+  const bridge = createFakeBridge({
+    'agent.run.start': async (params, _t, br) => {
+      round += 1;
+      br.emitEvent({
+        type: 'agent.usage',
+        runId: params.runId,
+        model: 'actual-model',
+        usage: cachedUsage
+      });
+      return {
+        phase: 'need_tools',
+        runId: params.runId,
+        delegates: [{ id: 'c1', name: 'fs_read_file', arguments: { filePath: 'a.txt' } }]
+      };
+    },
+    'agent.run.tools': async (params) => {
+      round += 1;
+      // 第二轮上游没给 usage：宿主必须报空，不能把第一轮的数字再算一次
+      return { phase: 'done', runId: params.runId, content: 'ok', trace: [] };
+    }
+  });
+
+  await runRustAgentLoop({
+    coreBridge: bridge,
+    llm: { baseUrl: 'https://example/v1' },
+    startParams: { model: 'requested-model', messages: [], tools: [] },
+    loopSpec: loopSpec(),
+    delegateTool: async () => ({ ok: true }),
+    onPhase: (p, d) => {
+      if (p === 'llm_response') responses.push(d);
+    }
+  });
+
+  assert(round === 2, `两轮都要跑完，实际 ${round}`);
+  assert(responses.length === 2, `每轮一条 llm_response，实际 ${responses.length}`);
+  assert(responses[0].usage && responses[0].usage.prompt_tokens === 100, 'usage 随 llm_response 交给宿主');
+  assert(
+    responses[0].usage.prompt_tokens_details &&
+      responses[0].usage.prompt_tokens_details.cached_tokens === 40,
+    'usage 原样转发（缓存字段不能被重建丢掉）'
+  );
+  assert(responses[0].model === 'actual-model', `模型取 core 回流的实际模型，实际 ${responses[0].model}`);
+  assert(!responses[1].usage, '没有 usage 的轮次报空，不许沿用上一轮');
+  assert(responses[1].model === 'requested-model', '没有回流的模型时仍用请求模型');
+}
+
+/**
  * 另一类上游故障（2026-11-19 子 Agent 事故）：工具调用被**写成文本**（`<| |DSML| | invoke …>`）。
  * core 只认结构化 tool_calls，于是这一轮被当成「无工具的文字 = 正常收尾」：工具没执行，
  * 而正文看起来像一段回答。客户端补救不了（真正执行要 core 侧接口），所以只钉住那条诊断日志。
@@ -1490,6 +1556,7 @@ async function run() {
   await testFoldFactDrivesNodeSideEffects();
   await testFoldFactOnNeedToolsIsHandled();
   await testEmptyRoundLogsUpstreamSwallow();
+  await testUsageForwardedWithLlmResponse();
   await testTextFormToolCallLogsLeak();
   await testRoundPrepareRegisteredBeforeStart();
   await testRoundPrepareInjectsPerRoundOnRequestCopy();
