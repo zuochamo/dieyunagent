@@ -52,6 +52,10 @@ function makeWorld({ gitRepo = true, tree = {}, failCheckout = [] } = {}) {
   const sshUriPath = ROOT;
   let stashTaken = null;
   let head = 'headsha';
+  /** 本轮在这条分支上提交出来的 sha（新→旧）；`reset --soft` 会把它们退掉 */
+  let turnCommits = [];
+  /** `git reset --soft` 收到过的目标（回归夹具用：提交必须被退回去） */
+  const resets = [];
   /** 调用计数（回归夹具用：回合开始树只许建一次） */
   const calls = { stashCreate: 0, lsFiles: 0 };
 
@@ -80,8 +84,27 @@ function makeWorld({ gitRepo = true, tree = {}, failCheckout = [] } = {}) {
     }
     if (cmd === 'rev-parse') {
       if (rest[0] === '--git-dir') return { code: 0, stdout: '.git\n', stderr: '' };
+      if (rest[0] === '--abbrev-ref') return { code: 0, stdout: 'main\n', stderr: '' };
       if (rest[0] === 'HEAD') return { code: 0, stdout: `${head}\n`, stderr: '' };
       return { code: 0, stdout: '', stderr: '' };
+    }
+    // 回合开始提交一定是当前 HEAD 的祖先（夹具里只跑本轮的提交）
+    if (cmd === 'merge-base' && rest[0] === '--is-ancestor') return { code: 0, stdout: '', stderr: '' };
+    if (cmd === 'rev-list') return { code: 0, stdout: turnCommits.map((s) => `${s}\n`).join(''), stderr: '' };
+    if (cmd === 'reset' && rest[0] === '--soft') {
+      resets.push(rest[1]);
+      head = rest[1];
+      turnCommits = [];
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    // 只有一条本地分支（就是当前这条）：夹具里不存在「被合进别处」，那条路见 committed-merge 夹具
+    if (cmd === 'for-each-ref') return { code: 0, stdout: 'main\n', stderr: '' };
+    if (cmd === 'worktree') {
+      return {
+        code: 0,
+        stdout: `worktree ${ROOT}\nHEAD ${head}\nbranch refs/heads/main\n\n`,
+        stderr: ''
+      };
     }
     if (cmd === 'stash' && rest[0] === 'create') {
       calls.stashCreate += 1;
@@ -165,10 +188,15 @@ function makeWorld({ gitRepo = true, tree = {}, failCheckout = [] } = {}) {
     wt,
     ssh,
     sshUri: buildSshUri(target),
-    /** 模拟「本轮把改动提交了」：HEAD 换一个 sha */
+    /** 模拟「本轮把改动提交了」：HEAD 换一个 sha，并记成本轮的提交 */
     commitDuringTurn: () => {
       head = 'committed-sha';
+      turnCommits = ['committed-sha'];
     },
+    /** 当前 HEAD（撤回后必须回到回合开始那个 sha） */
+    headNow: () => head,
+    /** `reset --soft` 收到过的目标 */
+    resets: () => [...resets],
     /** 诊断计数：`stash create` / `ls-files` 只在回合开始各跑一次（capture_batch 不许再跑） */
     counters: () => ({ ...calls })
   };
@@ -251,7 +279,7 @@ describe('撤回：SSH 会话里 shell 改的文件必须能撤回', () => {
     assert.equal(world.wt.get('文档/中文 说明.md'), 'old-doc', '中文/空格文件名不许因为 C-quote 而撤不回');
   });
 
-  it('回合中把改动提交了（HEAD 变了）→ 明确说「提交里的改动没撤回」', async () => {
+  it('回合中把改动提交了（HEAD 变了）→ 提交要从分支上退回去，并说清楚', async () => {
     const world = makeWorld({ tree: { 'src/a.js': 'old-a' } });
     const { h, call } = await startTurn(world, 's7', 't7');
     world.wt.set('src/a.js', 'committed-new-a');
@@ -260,7 +288,13 @@ describe('撤回：SSH 会话里 shell 改的文件必须能撤回', () => {
     await call(() => h['undo.turn_finalize']({ sessionId: 's7', turnId: 't7' }));
 
     const rb = await call(() => h['undo.rollback']({ sessionId: 's7', turnId: 't7' }));
-    assert.match(rb.warning || '', /HEAD 变过/, '提交过的改动没被撤回必须说出来');
+    assert.equal(rb.ok, true, JSON.stringify(rb.errors));
+    assert.equal(rb.committedTurn && rb.committedTurn.reset, true, '本轮提交必须被退回去（否则提交还在，等于没撤）');
+    assert.deepEqual(world.resets(), ['headsha'], 'reset --soft 的目标必须是回合开始提交');
+    assert.equal(world.headNow(), 'headsha', '分支指针要回到回合开始提交');
+    assert.equal(world.wt.get('src/a.js'), 'old-a', '提交里的内容也要回来');
+    assert.match(rb.notice || '', /退回到/, '退掉了要说清楚（不然用户以为只是「已恢复 N 个文件」）');
+    assert.doesNotMatch(rb.warning || '', /HEAD 变过/, '能退回去就不该再报「提交里的改动没撤回」');
   });
 
   it('回合开始树只在 turn_begin 建一次：每批 capture_batch 不许再跑 stash create / ls-files', async () => {

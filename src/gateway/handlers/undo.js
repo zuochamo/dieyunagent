@@ -12,13 +12,46 @@ const SHELL_UNCOVERED_WARNING =
  * 但那些改动还在提交里 —— 只报「已恢复 N 个文件」就是又一次「撤回成功、代码还在」。
  */
 const HEAD_MOVED_WARNING =
-  '本轮 HEAD 变过（改动已被提交）：工作区已回到回合开始的样子，但提交里的改动没有被撤回，' +
-  '要彻底退回请在仓库里自行 git reset（本功能不改写历史）。';
+  '本轮 HEAD 变过且退不回去（回合开始提交已不在当前历史里）：工作区已回到回合开始的样子，' +
+  '但提交里的改动没有被撤回，要彻底退回请在仓库里自行处理。';
 
 /** 快照内容被体积预算丢弃：git 树盖得住已跟踪文件，盖不住未跟踪文件的原文 */
 const SNAPSHOT_DROPPED_WARNING =
   '该回合的部分「改前内容」已按体积预算丢弃：已跟踪文件按回合开始树还原了，' +
   '但未跟踪文件的原文无法还原（已被修改的会保持现状）。';
+
+/**
+ * 本轮提交过的改动已从分支 / 主目录退掉：这是真撤回了，不是「部分未还原」，所以走 notice 不走 warning。
+ *
+ * 撤不掉的两种（别处 revert 失败、分支退不回去）**不在这里说** —— 它们在 `rollbackToTree` 里
+ * 已经按 errors 报了，界面会按「文件恢复失败」提示，撤回也不会被提交（还能重试）。
+ *
+ * @param {{ reset?: boolean, branch?: string, commits?: string[], headAtStart?: string, integrations?: Array<{branch: string, path: string, ok: boolean, commit?: string, noop?: boolean, error?: string}>, skipped?: string, error?: string }|null} committed
+ * @returns {{ notice: string, warning: string }}
+ */
+function describeCommittedTurn(committed) {
+  const notice = [];
+  const warning = [];
+  if (!committed) return { notice: '', warning: '' };
+  const short = (sha) => String(sha || '').slice(0, 8);
+  // `not-ancestor`（force-push / 换分支）由调用方按 headMoved 统一报 HEAD_MOVED_WARNING，这里不重复
+  if (committed.skipped === 'merge-only') {
+    warning.push(
+      '本轮只有合并提交（没有可反做的普通提交）：分支已退回，但被合进别处的改动没法自动撤销，请自行确认。'
+    );
+  }
+  if (committed.reset) {
+    const n = (committed.commits || []).length;
+    const branch = committed.branch ? `「${committed.branch}」分支` : '当前分支';
+    if (n > 0) notice.push(`本轮提交过 ${n} 个提交，已从${branch}退回到 ${short(committed.headAtStart)}`);
+  }
+  for (const it of committed.integrations || []) {
+    if (!it.ok || it.noop) continue;
+    const where = it.path ? `「${it.branch}」（${it.path}）` : `「${it.branch}」`;
+    notice.push(`已在${where}上用 ${short(it.commit)} revert 掉本轮提交`);
+  }
+  return { notice: notice.join('；'), warning: warning.join(' ') };
+}
 
 function createUndoHandlers(d) {
   const {
@@ -242,18 +275,22 @@ function createUndoHandlers(d) {
         let gitRestored = 0;
         let uncovered = [];
         let headMoved = false;
+        /** 本轮提交过的改动怎么处理的（见 turn-tree.js#undoCommittedTurn） */
+        let committedTurn = null;
         const target = gitTarget();
         if (target) {
           try {
             const tree = await rollbackToTree(target, plan.gitStashSha, {
               untrackedAtStart: plan.gitUntrackedAtStart,
-              headAtStart: plan.gitHead
+              headAtStart: plan.gitHead,
+              commitRevertMessage: `revert: 撤回本轮改动（${turnId}）`
             });
             for (const p of tree.handled) gitHandled.add(p);
             gitRestored = tree.restored + tree.removed;
             errors.push(...tree.errors);
             uncovered = tree.uncovered || [];
             headMoved = !!tree.headMoved;
+            committedTurn = tree.committed || null;
           } catch (err) {
             errors.push({ path: '', error: (err && err.message) || String(err) });
           }
@@ -278,6 +315,10 @@ function createUndoHandlers(d) {
         if (!hasGitTree && plan.shellMutated) warningParts.push(SHELL_UNCOVERED_WARNING);
         if (plan.snapshotDropped && hasGitTree) warningParts.push(SNAPSHOT_DROPPED_WARNING);
         if (headMoved) warningParts.push(HEAD_MOVED_WARNING);
+        // 本轮提交过的改动：退掉了就说退掉了（真撤回），退不掉就明说还留在哪条分支上
+        const committedReport = describeCommittedTurn(committedTurn);
+        if (committedReport.warning) warningParts.push(committedReport.warning);
+        const notice = committedReport.notice;
         const warning = warningParts.join(' ');
         const restored = snap.restored + gitRestored;
         if (errors.length) {
@@ -289,6 +330,8 @@ function createUndoHandlers(d) {
             errors,
             uncovered,
             warning,
+            notice,
+            committedTurn,
             committed: false
           };
         }
@@ -301,6 +344,8 @@ function createUndoHandlers(d) {
           errors: [],
           uncovered: [],
           warning,
+          notice,
+          committedTurn,
           committed: true
         };
       };

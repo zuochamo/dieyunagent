@@ -258,13 +258,21 @@ function withGitTextHelpers(target) {
  */
 function createGitTarget(opts) {
   const kind = opts && opts.kind === 'ssh' ? 'ssh' : 'local';
+  const attach = (target) => {
+    // 同一个对象库里的**另一个工作树**（`git worktree`）：撤回要能在「主目录那一份」上 revert，
+    // 传输方式（本地 spawn / ssh exec）必须跟着原目标走，别让调用点再判一次远端/本地。
+    target.atRoot = (root) => createGitTarget({ kind, root, sshExec: target.sshExec });
+    return target;
+  };
   if (kind === 'ssh') {
     if (typeof (opts && opts.sshExec) !== 'function') {
       throw new Error('SSH git target 需要 sshExec');
     }
-    return withGitTextHelpers(createSshGitTarget(opts.root, opts.sshExec));
+    const target = withGitTextHelpers(createSshGitTarget(opts.root, opts.sshExec));
+    target.sshExec = opts.sshExec;
+    return attach(target);
   }
-  return withGitTextHelpers(createLocalGitTarget(opts && opts.root));
+  return attach(withGitTextHelpers(createLocalGitTarget(opts && opts.root)));
 }
 
 module.exports = {

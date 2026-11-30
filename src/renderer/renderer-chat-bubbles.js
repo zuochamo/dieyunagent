@@ -754,6 +754,11 @@ async function withdrawUserTurn(msgIndex) {
         const n = rb.restored != null ? rb.restored : (rb.files && rb.files.length) || 0;
         if (n > 0) showAgentToast('已恢复文件', `已恢复 ${n} 个文件`, { variant: 'success' });
       }
+      // 本轮提交过的改动（模型常自己 git commit + merge 进主目录）：退掉了要说清楚，
+      // 否则用户只看「已恢复 N 个文件」，项目里的提交还在 —— 又一次「撤回成功、代码没撤」。
+      if (rb && rb.notice) {
+        showAgentToast('已撤回本轮提交', rb.notice, { variant: 'success', duration: 8000 });
+      }
       // 覆盖不到的路径（本轮 shell 命令改的文件 / 拿不到回合开始树）必须说出来：
       // 以前这里只按「写成功了几个文件」报成功，用户看到的是「撤回成功、代码没变」
       if (rb && rb.warning) {

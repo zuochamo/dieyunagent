@@ -35,8 +35,13 @@
  * 清单拿不到（不是仓库 / 命令失败 / 超过上限）时**一律不删文件** ——
  * 宁可留一个多余文件，也不许把用户本来就有的文件删掉。
  *
- * 另一条边界：本轮如果把改动**提交**了（HEAD 变了），`git diff <tree>` 与工作区一致，
- * 看不出差异；所以额外比 HEAD，并把「提交里的改动没被撤回」如实报出来。
+ * 另一条边界（2026-11-30 实测第二起事故）：本轮如果把改动**提交**了（HEAD 变了），
+ * `git diff <tree>` 与工作区一致、看不出差异，而 SSH 会话里模型惯用 `git commit` +
+ * `git merge --no-ff` 直接落主目录 —— 于是「撤回成功、用户项目原封不动」。现在：
+ *   - 当前分支能退（回合开始提交仍是祖先）→ `git reset --soft <headAtStart>` 把提交退掉；
+ *   - 这些提交已被别的本地分支包含（合并进主目录）→ 在那条分支的检出目录里 `git revert`
+ *     （不改历史；冲突就 abort 并如实报错）。
+ * 退不回去（force-push / 换分支）才退回 `headMoved` 警告这条老路。
  */
 
 const path = require('path');
@@ -190,17 +195,193 @@ async function listUntrackedPaths(target, opts = {}) {
   return { paths, truncated: false };
 }
 
+/** 本地分支短名列表（`refs/heads/*`）。 */
+async function listLocalBranches(target) {
+  const out = await target.textOrEmpty(['for-each-ref', '--format=%(refname:short)', 'refs/heads']);
+  return String(out || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 每个 worktree 检出的是哪条分支（`git worktree list --porcelain` 的唯一解析）。
+ * 撤回要在「主目录那一份」上 revert，得先把分支 → 目录对上。
+ *
+ * @returns {Promise<Array<{ path: string, branch: string }>>} detached 的 branch 为 ''
+ */
+async function listWorktrees(target) {
+  const out = await target.textOrEmpty(['worktree', 'list', '--porcelain']);
+  const list = [];
+  let cur = null;
+  for (const raw of String(out || '').split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    if (line.startsWith('worktree ')) {
+      if (cur) list.push(cur);
+      cur = { path: line.slice('worktree '.length).trim(), branch: '' };
+    } else if (cur && line.startsWith('branch refs/heads/')) {
+      cur.branch = line.slice('branch refs/heads/'.length).trim();
+    }
+  }
+  if (cur) list.push(cur);
+  return list.filter((w) => w.path);
+}
+
+/**
+ * 在 `branch` 的检出目录里 revert 掉本轮的提交。
+ *
+ * 为什么是 revert 而不是 reset：这条分支上的历史可能已经带了别人的合并（主目录就是这种），
+ * 改历史会连带抹掉别人的活；revert 只反做本轮那几个补丁，冲突就 abort 并如实报错。
+ *
+ * @param {ReturnType<typeof createGitTarget>} target 起点目标（只用它取传输方式与根）
+ * @param {{ branch: string, path: string }} wt
+ * @param {string[]} commits 本轮的提交（新→旧）
+ * @param {string} message 撤回提交的提交信息
+ */
+async function revertTurnCommitsInBranch(target, wt, commits, message) {
+  const base = { branch: wt.branch, path: wt.path };
+  if (!commits.length) return { ...base, ok: true, commit: '', noop: true };
+  const t = typeof target.atRoot === 'function' ? target.atRoot(wt.path) : null;
+  if (!t) return { ...base, ok: false, error: '拿不到该分支的 git 执行目标' };
+  // 只挡「索引里已有暂存改动」：那种情况下 revert 的结果会和用户的暂存搅在一个提交里。
+  // **不**要求整棵树干净 —— 主目录常年躺着 `M .dieyun/memory.md` 这类未暂存改动，
+  // 要求干净等于每次撤回都失败；revert 自己只碰它涉及的路径，撞上就报错（下面 abort）。
+  if (!(await t.run(['diff', '--cached', '--quiet'])).ok) {
+    return { ...base, ok: false, error: '该分支的索引里有已暂存改动，未自动撤回' };
+  }
+  // 重试幂等：上一轮可能已经撤过这条分支（撤回提交的信息里带 turnId）
+  const revertedAlready = String(
+    (await t.textOrEmpty(['log', '-n', '200', '--fixed-strings', '--format=%s', `--grep=${message}`])) || ''
+  ).trim();
+  if (revertedAlready) return { ...base, ok: true, commit: '', noop: true };
+  const headBefore = (await t.textOrEmpty(['rev-parse', 'HEAD'])).trim();
+  const r = await t.run(['revert', '--no-commit', ...commits], { timeoutMs: GIT_ROLLBACK_TIMEOUT_MS });
+  if (!r.ok) {
+    await t.run(['revert', '--abort']);
+    return { ...base, ok: false, error: normalizeGitText(r.stdout, r.stderr) || 'git revert 失败' };
+  }
+  if ((await t.run(['diff', '--cached', '--quiet'])).ok) {
+    // 已经被撤过了（或这些提交在这条分支上没有净改动）：没有可提交的东西
+    await t.run(['revert', '--quit']);
+    return { ...base, ok: true, commit: '', noop: true };
+  }
+  const c = await t.run(
+    [
+      '-c',
+      'user.name=dieyun-agent',
+      '-c',
+      'user.email=agent@dieyun.local',
+      'commit',
+      '-q',
+      '--no-verify',
+      '-m',
+      message
+    ],
+    { timeoutMs: 60000 }
+  );
+  if (!c.ok) {
+    // 提交失败也要把 sequencer 状态收干净（否则用户下次 revert 会撞「已有 revert 在进行中」）
+    await t.run(['revert', '--quit']);
+    if (headBefore) await t.run(['reset', '--hard', headBefore], { timeoutMs: 60000 });
+    return { ...base, ok: false, error: normalizeGitText(c.stdout, c.stderr) || '提交撤回失败' };
+  }
+  return { ...base, ok: true, commit: (await t.textOrEmpty(['rev-parse', 'HEAD'])).trim() };
+}
+
+/**
+ * 本轮把改动提交过：把会话分支退回回合开始提交，并撤掉「已合进别处分支」的那部分。
+ *
+ * 为什么要做（2026-11-30 实测事故）：SSH 会话里模型惯用 `git commit` + `git merge --no-ff`
+ * 直接把改动合进主目录；回合撤回只回滚工作区，于是界面报「已恢复 N 个文件」，
+ * 用户的项目（master）原封不动 —— 提交里的改动一条都没撤。这里补上两件事：
+ *
+ *   1. 本轮提交若已被别的本地分支包含（模型 merge 进了主目录）：在那条分支的检出目录里
+ *      `git revert` 掉这些提交 —— 不改历史、冲突就 abort 并如实报错；
+ *   2. 别处都撤干净了，才 `git reset --soft <headAtStart>` 把当前分支指针退回回合开始提交
+ *      （工作区/索引不动，内容交给 `rollbackToTree` 逐条还原）。
+ *
+ * 为什么「先别处、后分支」：反过来的话，一旦别处 revert 失败，分支已经退了，
+ * 下次重试就再也算不出本轮是哪几个提交 —— 又变成「撤回成功、代码还在」。
+ *
+ * @param {ReturnType<typeof createGitTarget>} target
+ * @param {{ headAtStart?: string|null, message?: string }} opts
+ * @returns {Promise<{
+ *   reset: boolean, headAtStart: string, headNow: string, branch: string,
+ *   commits: string[], integrations: Array<{branch: string, path: string, ok: boolean, commit?: string, noop?: boolean, error?: string}>,
+ *   skippedBranches: string[], skipped?: 'not-ancestor'|'merge-only', error?: string
+ * }|null>} 本轮没有提交过时返回 null
+ */
+async function undoCommittedTurn(target, opts = {}) {
+  const start = String(opts.headAtStart || '').trim();
+  if (!start) return null;
+  const headNow = (await target.textOrEmpty(['rev-parse', 'HEAD'])).trim();
+  if (!headNow || headNow === start) return null;
+  const report = {
+    reset: false,
+    headAtStart: start,
+    headNow,
+    branch: '',
+    commits: [],
+    integrations: [],
+    /** 也包含这些提交、但没有检出目录的分支（备份 ref / 旧会话分支）：撤回不动它们，只记下来 */
+    skippedBranches: []
+  };
+  // 回合开始提交必须还在当前历史里；被 force-push / 换分支过就不敢动（交给上层如实报告）
+  if (!(await target.run(['merge-base', '--is-ancestor', start, headNow])).ok) {
+    return { ...report, skipped: 'not-ancestor' };
+  }
+  report.commits = String((await target.textOrEmpty(['rev-list', '--no-merges', `${start}..${headNow}`])) || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  report.branch = (await target.textOrEmpty(['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+
+  // 顺序很关键：**先**把「已合进别处分支」的那部分 revert 掉，**再**退当前分支。
+  // 反过来的话，一旦别处 revert 失败，分支已经退了 → 下次重试重新算不出本轮的提交，
+  // 就只剩「撤回成功、主目录还带着改动」这一条路（正是这次要消灭的形态）。
+  // 现在失败时分支没动 → 重新撤回还能找回同一批提交，重试是安全的。
+  if (report.commits.length) {
+    const worktrees = await listWorktrees(target);
+    for (const br of await listLocalBranches(target)) {
+      if (!br || br === report.branch) continue;
+      if (!(await target.run(['merge-base', '--is-ancestor', headNow, br])).ok) continue;
+      const wt = worktrees.find((w) => w.branch === br);
+      if (!wt) {
+        // 没有检出目录的分支（备份 ref / 旧会话分支）不属于「工作区」：撤回不去动它，
+        // 也不拿它吓用户（主目录那一份永远有检出目录，才是真正要撤的地方）。
+        report.skippedBranches.push(br);
+        continue;
+      }
+      report.integrations.push(
+        await revertTurnCommitsInBranch(target, wt, report.commits, opts.message || `revert: 撤回本轮改动（${br}）`)
+      );
+    }
+  } else {
+    // 只有合并提交（`--no-merges` 一条都没有）：不知道该反做哪几个补丁，不许装作撤干净
+    report.skipped = 'merge-only';
+  }
+  // 别处没撤成功就先别动分支（留着重试的机会，见上面的顺序说明）
+  if (report.integrations.some((it) => !it.ok)) return report;
+
+  const reset = await target.run(['reset', '--soft', start], { timeoutMs: 60000 });
+  if (!reset.ok) return { ...report, error: normalizeGitText(reset.stdout, reset.stderr) || 'reset 失败' };
+  report.reset = true;
+  return report;
+}
+
 /**
  * 把工作区回滚到 `treeSha` 那棵树。
  *
  * @param {ReturnType<typeof createGitTarget>} target
  * @param {string} treeSha
- * @param {{ untrackedAtStart?: string[]|null, headAtStart?: string|null }} [opts]
+ * @param {{ untrackedAtStart?: string[]|null, headAtStart?: string|null, commitRevertMessage?: string }} [opts]
  *   `untrackedAtStart`：回合开始时的未跟踪清单（`null`/缺失 = 未知）。
- *   `headAtStart`：回合开始时的 HEAD（给了就能发现「本轮改被提交了」）。
+ *   `headAtStart`：回合开始时的 HEAD（给了就会把「本轮提交过」的改动一并撤掉，见 undoCommittedTurn）。
+ *   `commitRevertMessage`：在被合入的分支上生成撤回提交时的提交信息。
  * @returns {Promise<{
  *   restored: number, removed: number, errors: Array<{ path: string, error: string }>,
- *   uncovered: string[], changed: string[], handled: string[], headMoved: boolean
+ *   uncovered: string[], changed: string[], handled: string[], headMoved: boolean,
+ *   committed: Awaited<ReturnType<typeof undoCommittedTurn>>
  * }>}
  */
 async function rollbackToTree(target, treeSha, opts = {}) {
@@ -264,6 +445,43 @@ async function rollbackToTree(target, treeSha, opts = {}) {
     }
   }
 
+  // 本轮把改动提交过：工作区再干净也没用 —— 提交还在分支上、还可能已被合进主目录。
+  // 别处 revert / 分支退回都在这里，撤回才算真的撤了（见 undoCommittedTurn）。
+  let committed = null;
+  if (headAtStart) {
+    try {
+      committed = await undoCommittedTurn(target, {
+        headAtStart,
+        message: opts.commitRevertMessage || 'revert: 撤回本轮改动'
+      });
+    } catch (err) {
+      // 退分支失败不该把「工作区已经还原」这个事实抹掉；如实报出来让上层决策
+      committed = {
+        reset: false,
+        headAtStart,
+        headNow: '',
+        branch: '',
+        commits: [],
+        integrations: [],
+        skippedBranches: [],
+        error: (err && err.message) || String(err)
+      };
+    }
+  }
+  // 「本轮提交过的改动没撤掉」= 代码还在，按失败报（上层据此不提交撤回，还能重试）
+  if (committed) {
+    for (const it of committed.integrations || []) {
+      if (it.ok) continue;
+      errors.push({
+        path: it.branch || '',
+        error: `「${it.branch}」上还留着本轮改动（${it.error}），撤回未完成`
+      });
+    }
+    if (committed.error) {
+      errors.push({ path: '', error: `本轮改动曾被提交，退回分支失败：${committed.error}` });
+    }
+  }
+
   // 复核：跑同一份 diff + 同一份未跟踪清单，还有剩余就是真的没撤回干净 —— 不许装作成功
   let uncovered = [];
   try {
@@ -278,8 +496,9 @@ async function rollbackToTree(target, treeSha, opts = {}) {
     errors.push({ path: '', error: (err && err.message) || String(err) });
   }
 
-  // 工作区回到了回合开始的样子，但**本轮改被提交过**（HEAD 变了）：那些改动还在提交里，
-  // 拿 `git diff <tree>` 是看不出来的（树↔工作区一致）。不说出来就是又一次「撤回成功、代码还在」。
+  // 工作区回到了回合开始的样子，但**本轮改被提交过**（HEAD 变了、且退不回去：force-push / 换分支）：
+  // 那些改动还在提交里，拿 `git diff <tree>` 是看不出来的。不说出来就是又一次「撤回成功、代码还在」。
+  // 能退回去的那部分已经在 `undoCommittedTurn` 里处理过，这里的 headMoved 只剩「退不回去」。
   let headMoved = false;
   if (headAtStart) {
     const headNow = (await target.textOrEmpty(['rev-parse', 'HEAD'])).trim();
@@ -293,7 +512,9 @@ async function rollbackToTree(target, treeSha, opts = {}) {
     uncovered,
     changed: changed.map((e) => e.path),
     handled,
-    headMoved
+    headMoved,
+    /** 本轮提交过的改动怎么处理的（没提交过 = null）：见 undoCommittedTurn */
+    committed
   };
 }
 
@@ -308,5 +529,9 @@ module.exports = {
   parseNameStatus,
   listChangedSinceTree,
   listUntrackedPaths,
-  rollbackToTree
+  listLocalBranches,
+  listWorktrees,
+  revertTurnCommitsInBranch,
+  rollbackToTree,
+  undoCommittedTurn
 };
