@@ -5,7 +5,25 @@ const fs = require('fs');
 const fsp = fs.promises;
 const { normalizeRemotePath } = require('./workspace/target');
 
-const DIEYUN_ATTACHMENTS = path.join('.dieyun', 'attachments');
+/**
+ * 附件库是**用户级的**，不属于任何会话、任何工作区：
+ * - 本机：`<userData>/gateway-readable/attachments`
+ * - 远端：`<远端 HOME>/.dieyun/attachments`（与远端兜底目录 `<HOME>/.dieyun/workspace` 同族）
+ *
+ * 为什么不落在会话工作区的 `.dieyun/attachments`（曾经的实现）：SSH 会话的工作区是它自己的
+ * git worktree（`<repo>/.dieyun/worktrees/<sess>/main`），而 worktree 要到**第一次开跑**才建 ——
+ * 「新建会话 → 立刻粘贴截图」正抢在它之前，图就落进了仓库根 `.dieyun/attachments`；之后会话进了
+ * worktree，历史图片读回按会话作用域只认 worktree + `$HOME` + `/tmp`，仓库根在范围外 →
+ * `PATH_NOT_ALLOWED`，重启后界面只剩「图片读取失败」。worktree 本身还会被回收（7 天无活动），
+ * 而历史消息里的引用是永久的 —— 落点必须与「这条会话跑在哪」彻底解耦。
+ *
+ * 两个库都是**恒定允许根**：本机 `<userData>` / `gateway-readable` 在本地读白名单里（
+ * `gateway/server.js:_collectReadRoots`），远端 `$HOME` 在 `remoteAllowedRoots`（工作区 +
+ * `$HOME` + `/tmp`，见 `gateway/path-policy.js`）里 —— 任何会话作用域都读得到。
+ *
+ * 本机用独立的 `attachments/`（不是既有的泛用 `uploads/`）：那里面躺着历史上「无工作区时」
+ * 落的各种上传件，不是聊天附件 —— 混在一个池里，保留策略会把用户自己的图片副本一起降采样。
+ */
 
 function makeSafeFileName(originalName) {
   const base = path.basename(String(originalName || 'file'))
@@ -14,27 +32,43 @@ function makeSafeFileName(originalName) {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base || 'file'}`;
 }
 
-function workspaceRelativeAttachment(name) {
-  return path.join(DIEYUN_ATTACHMENTS, name).replace(/\\/g, '/');
+function localAttachmentsDir(readableDirPath, userDataPath) {
+  return path.join(readableDirPath || path.join(userDataPath, 'gateway-readable'), 'attachments');
 }
 
-function fallbackUploadsDir(readableDirPath, userDataPath) {
-  return path.join(readableDirPath || path.join(userDataPath, 'gateway-readable'), 'uploads');
+/** 远端附件库：`<远端 HOME>/.dieyun/attachments`；HOME 还没探测到（或就是 `/`）时返回 null。 */
+function remoteAttachmentsDir(ssh) {
+  const home = String((ssh && typeof ssh.getHomeDir === 'function' && ssh.getHomeDir()) || '').trim();
+  if (!home || home === '/') return null;
+  return path.posix.join(normalizeRemotePath(home), '.dieyun', 'attachments');
 }
 
 /**
- * @param {{ localGateway?: object, readableDirPath?: string, userDataPath: string, srcPath?: string, buffer?: Buffer, originalName: string, mime?: string }} opts
+ * 附件落盘 / 修剪共用的**唯一**目录解析。
+ *
+ * 作用域只决定「在哪台机器上」：会话（或当前视图）是远端 → 远端附件库；
+ * 其余（本地会话 / 未选工作区）→ 本机附件库。目录本身与工作区、与会话无关。
+ *
+ * @param {{ target?: object|null, ssh?: object|null, readableDirPath?: string, userDataPath?: string }} [scope]
+ *   `target`：会话工作区目标（`gateway.getWorkspaceTarget(sessionId)`）
+ *   `ssh`：远端目标的 sftp 通道（`gateway.getSshManagerForTarget(target)`）
+ * @returns {{ kind: 'local', dir: string } | { kind: 'ssh', dir: string, ssh: object } | null}
+ *   远端目标但拿不到远端 HOME 时返回 null（不许悄悄落到本机，否则历史里会留一条永远读不回来的引用）
+ */
+function resolveAttachmentsDir(scope) {
+  const s = scope && typeof scope === 'object' ? scope : {};
+  if (s.target && s.target.kind === 'ssh') {
+    const dir = remoteAttachmentsDir(s.ssh);
+    return dir ? { kind: 'ssh', dir, ssh: s.ssh } : null;
+  }
+  return { kind: 'local', dir: localAttachmentsDir(s.readableDirPath, s.userDataPath) };
+}
+
+/**
+ * @param {{ target?: object|null, ssh?: object|null, readableDirPath?: string, userDataPath?: string, srcPath?: string, buffer?: Buffer, originalName: string, mime?: string }} opts
  */
 async function stageAttachment(opts) {
-  const {
-    localGateway,
-    readableDirPath,
-    userDataPath,
-    srcPath,
-    buffer,
-    originalName,
-    mime
-  } = opts;
+  const { target, ssh, readableDirPath, userDataPath, srcPath, buffer, originalName, mime } = opts;
 
   let buf = buffer;
   if (!buf && srcPath) {
@@ -45,82 +79,44 @@ async function stageAttachment(opts) {
   }
 
   const safeName = makeSafeFileName(originalName);
-  const ws = localGateway && typeof localGateway.getWorkspace === 'function' ? localGateway.getWorkspace() : null;
+  const place = resolveAttachmentsDir({ target, ssh, readableDirPath, userDataPath });
+  if (!place) {
+    const e = new Error('远端主目录未知（SSH 未就绪），附件无法落盘到远端附件库');
+    e.code = ssh ? 'REMOTE_HOME_UNKNOWN' : 'SSH_NOT_CONNECTED';
+    throw e;
+  }
 
-  if (ws && ws.kind === 'local' && ws.workspacePath) {
-    const dir = path.join(ws.workspacePath, DIEYUN_ATTACHMENTS);
-    await fsp.mkdir(dir, { recursive: true });
-    const dest = path.join(dir, safeName);
+  // 附件库在工作区之外：`path` / `absolutePath` 都是绝对路径，`workspaceRelative` 为空
+  // （模型看到的 `[附件图 …]` 标记因此直接用绝对路径，任何 cwd 下都能 fs_read_file 到）。
+  if (place.kind === 'local') {
+    await fsp.mkdir(place.dir, { recursive: true });
+    const dest = path.join(place.dir, safeName);
     await fsp.writeFile(dest, buf);
     const st = await fsp.stat(dest);
-    const rel = workspaceRelativeAttachment(safeName);
     return {
       originalName: path.basename(originalName),
-      path: rel,
+      path: dest,
       absolutePath: dest,
-      workspaceRelative: rel,
+      workspaceRelative: '',
       size: st.size,
       mime: mime || undefined
     };
   }
 
-  if (ws && ws.kind === 'ssh' && ws.sshConnected && localGateway.ssh) {
-    const remoteRoot = normalizeRemotePath((ws.ssh && ws.ssh.remotePath) || ws.workspacePath || '/');
-    const remoteDir = path.posix.join(remoteRoot, '.dieyun', 'attachments');
-    const remotePath = path.posix.join(remoteDir, safeName);
-    if (typeof localGateway.ssh.sftpMkdirp === 'function') {
-      await localGateway.ssh.sftpMkdirp(remoteDir);
-    }
-    await localGateway.ssh.sftpWriteFile(remotePath, buf);
-    const rel = workspaceRelativeAttachment(safeName);
-    return {
-      originalName: path.basename(originalName),
-      path: rel,
-      absolutePath: remotePath,
-      workspaceRelative: rel,
-      size: buf.length,
-      mime: mime || undefined,
-      remote: true
-    };
+  const remotePath = path.posix.join(place.dir, safeName);
+  if (typeof place.ssh.sftpMkdirp === 'function') {
+    await place.ssh.sftpMkdirp(place.dir);
   }
-
-  const uploadsDir = fallbackUploadsDir(readableDirPath, userDataPath);
-  await fsp.mkdir(uploadsDir, { recursive: true });
-  const dest = path.join(uploadsDir, safeName);
-  await fsp.writeFile(dest, buf);
-  const st = await fsp.stat(dest);
+  await place.ssh.sftpWriteFile(remotePath, buf);
   return {
     originalName: path.basename(originalName),
-    path: dest,
-    absolutePath: dest,
+    path: remotePath,
+    absolutePath: remotePath,
     workspaceRelative: '',
-    size: st.size,
-    mime: mime || undefined
+    size: buf.length,
+    mime: mime || undefined,
+    remote: true
   };
-}
-
-/**
- * 解析当前工作区的附件目录，返回落盘口径（本地 / 远端 + ssh 会话）。
- * 保留策略必须复用这里的路径拼接，避免两处各写一份。
- *
- * @param {{ getWorkspace?: Function, ssh?: object } | null} localGateway
- * @returns {{ kind: 'local', dir: string } | { kind: 'ssh', dir: string, ssh: object } | null}
- */
-function resolveAttachmentsDir(localGateway) {
-  const ws =
-    localGateway && typeof localGateway.getWorkspace === 'function' ? localGateway.getWorkspace() : null;
-  if (ws && ws.kind === 'local' && ws.workspacePath) {
-    return { kind: 'local', dir: path.join(ws.workspacePath, DIEYUN_ATTACHMENTS) };
-  }
-  if (ws && ws.kind === 'ssh' && ws.sshConnected && localGateway.ssh) {
-    const remoteRoot = normalizeRemotePath((ws.ssh && ws.ssh.remotePath) || ws.workspacePath || '/');
-    return {
-      kind: 'ssh',
-      dir: path.posix.join(remoteRoot, '.dieyun', 'attachments'),
-      ssh: localGateway.ssh
-    };
-  }
-  return null;
 }
 
 module.exports = {

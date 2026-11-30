@@ -5,11 +5,14 @@
 /**
  * 历史图片的读回（`renderer-chat-bubbles.js`）：两条都是「重启后图片读取失败」的成因。
  *
- * 1. **作用域**：附件落在「发送时那个工作区的 `.dieyun/attachments/`」（SSH 会话就是它自己那份
- *    worktree）。读的时候不带会话作用域，Gateway 只能按**当前视图工作区**解析路径 ——
- *    在 A 会话里看 B 会话的历史图，或重启后视图工作区还没切回来时，远端白名单直接拒，
- *    界面只剩一句「图片读取失败」。作用域装配只认既有实现 `withSessionRpcScope`
+ * 1. **作用域**：附件落在用户级附件库里（本机 `<userData>/gateway-readable/attachments`、
+ *    远端 `<远端 HOME>/.dieyun/attachments`，见 `attachment-store.js`），远端那一份只在远端
+ *    主机上。读的时候不带会话作用域，Gateway 只能按**当前视图工作区**猜去哪台机器/哪套允许根 ——
+ *    在 A 会话里看 B 会话的历史图、或重启后视图还没切回来时就会失败，界面只剩一句
+ *    「图片读取失败」。作用域装配只认既有实现 `withSessionRpcScope`
  *    （`renderer-gateway.js`），这里连它一起摘出来跑，避免「渲染层又拼一份」。
+ *    （老记录里还有落在工作区 `.dieyun/attachments/` 的绝对路径，读法不变：都用记录下的
+ *    `absolutePath`，只是必须走会话作用域。）
  * 2. **通道未就绪 ≠ 图没了**：窗口刚起来就渲染历史，SSH 会话 + 远端 Agent 要晚几秒才连上
  *    （本机日志：启动后约 3~4s）。把 `SSH_NOT_CONNECTED` 当终态，就会稳定复现
  *    「有时候重启后图片读取失败」；它必须被识别成「等通道就绪再试」的一类。

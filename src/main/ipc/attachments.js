@@ -2,7 +2,11 @@
 
 const { nativeImage, shell } = require('electron');
 const fs = require('fs');
-const { stageAttachment, stageAttachmentFiles } = require('../../attachment-store');
+const {
+  stageAttachment,
+  stageAttachmentFiles,
+  resolveAttachmentsDir
+} = require('../../attachment-store');
 const { pruneAttachmentImages } = require('../../attachment-retention');
 const { getAgentLimits } = require('../../agent/agent-limits');
 
@@ -13,15 +17,66 @@ function registerAttachmentsIpc(ctx) {
   const { ipcMain, clipboard, getLocalGateway, getReadableDirPath, getUserDataPath } = ctx;
 
   /**
+   * 附件作用域只回答一件事：**这条会话在哪台机器上**（远端 / 本机）。
+   *
+   * 落点本身是用户级附件库（`attachment-store.js` 顶部注释），不进任何工作区：
+   * SSH 会话的工作区是自己的 worktree，而要等到第一次开跑才建出来 ——
+   * 「新建会话 → 立刻粘贴截图」正好抢在它之前，落进仓库根的图在会话进了 worktree 之后
+   * 就再也读不回来（远端白名单只认 worktree + `$HOME` + `/tmp`），界面上正是
+   * 「重启后图片读取失败」。
+   *
+   * 会话行里的 `workspace_path` 是「这条会话在哪」的唯一来源：重启后进程内还没有它，
+   * 所以先 hydrate 一次（唯一实现 `gateway.hydrateSessionWorkspaceContext`）。
+   *
+   * @param {string} [sessionId]
+   * @returns {Promise<{ target: object|null, ssh: object|null }>}
+   */
+  async function resolveStageScope(sessionId) {
+    const gateway = getLocalGateway();
+    const sid = String(sessionId || '').trim();
+    if (!gateway) return { target: null, ssh: null };
+    if (sid && typeof gateway.hydrateSessionWorkspaceContext === 'function') {
+      await gateway.hydrateSessionWorkspaceContext(sid);
+    }
+    // 会话未绑定工作区时回落「当前视图工作区」是既有的单一实现（getWorkspaceTarget 内部那段），
+    // 不在这里另写一份。
+    const target =
+      typeof gateway.getWorkspaceTarget === 'function' ? gateway.getWorkspaceTarget(sid) : null;
+    const ssh =
+      target && target.kind === 'ssh' && typeof gateway.getSshManagerForTarget === 'function'
+        ? gateway.getSshManagerForTarget(target)
+        : null;
+    // 远端附件库在 `<远端 HOME>/.dieyun/attachments`：HOME 由 ssh 层连接时探测并缓存，
+    // 这里只在还没探测到时等它一次（幂等），不必自己再发命令。
+    if (ssh && typeof ssh.primeHomeDir === 'function' && !(ssh.getHomeDir && ssh.getHomeDir())) {
+      try {
+        await ssh.primeHomeDir();
+      } catch {
+        /* 探测失败就按「HOME 未知」报错，不猜路径 */
+      }
+    }
+    return { target, ssh };
+  }
+
+  function stageScopeDirs(scope) {
+    return resolveAttachmentsDir({
+      ...scope,
+      readableDirPath: getReadableDirPath(),
+      userDataPath: getUserDataPath()
+    });
+  }
+
+  /**
    * 附件落盘后后台修剪：容量超限时从最旧的图片开始原地降采样。
    * 不 await、失败静默——保留策略绝不能拖慢或影响正常发送。
    */
-  function scheduleAttachmentRetention() {
+  function scheduleAttachmentRetention(scope) {
     Promise.resolve()
       .then(() => {
         const userData = typeof getUserDataPath === 'function' ? getUserDataPath() : '';
         return pruneAttachmentImages({
-          localGateway: getLocalGateway(),
+          // 与落盘同一个库（见 stageScopeDirs）
+          target: stageScopeDirs(scope),
           limits: getAgentLimits(userData, 'default')
         });
       })
@@ -30,13 +85,19 @@ function registerAttachmentsIpc(ctx) {
       });
   }
 
-  ipcMain.handle('files:stage', async (_evt, filePaths) => {
-    if (!Array.isArray(filePaths) || !filePaths.length) return [];
+  ipcMain.handle('files:stage', async (_evt, payload) => {
+    const filePaths = payload && Array.isArray(payload.paths) ? payload.paths : [];
+    if (!filePaths.length) return [];
+    const scope = await resolveStageScope(payload.sessionId);
     const staged = await stageAttachmentFiles(
-      { localGateway: getLocalGateway(), readableDirPath: getReadableDirPath(), userData: getUserDataPath() },
+      {
+        ...scope,
+        readableDirPath: getReadableDirPath(),
+        userDataPath: getUserDataPath()
+      },
       filePaths
     );
-    scheduleAttachmentRetention();
+    scheduleAttachmentRetention(scope);
     return staged;
   });
 
@@ -46,15 +107,16 @@ function registerAttachmentsIpc(ctx) {
     const mime = payload && payload.mime ? String(payload.mime) : '';
     if (!name || !base64) return null;
     const buf = Buffer.from(base64, 'base64');
+    const scope = await resolveStageScope(payload.sessionId);
     const staged = await stageAttachment({
-      localGateway: getLocalGateway(),
+      ...scope,
       readableDirPath: getReadableDirPath(),
-      userData: getUserDataPath(),
+      userDataPath: getUserDataPath(),
       buffer: buf,
       originalName: name,
       mime: mime || 'application/octet-stream'
     });
-    scheduleAttachmentRetention();
+    scheduleAttachmentRetention(scope);
     return staged;
   });
 

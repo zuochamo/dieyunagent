@@ -1,4 +1,4 @@
-/* global window, document, $, fetch, gwState, gatewayCall, pendingAttachments, composerBox, chatInput, refreshContextProgress, appendBubble, insertComposerQuotedText, showAgentToast, updateComposerMentionMenu, focusChatInput, getAgentLimits, sanitizeOutboundImageUrl */
+/* global window, document, $, fetch, gwState, gatewayCall, pendingAttachments, composerBox, chatInput, currentSessionId, refreshContextProgress, appendBubble, insertComposerQuotedText, showAgentToast, updateComposerMentionMenu, focusChatInput, getAgentLimits, sanitizeOutboundImageUrl */
 'use strict';
 
 const attachmentsApi = window.diecloud || {};
@@ -6,6 +6,23 @@ const attachmentsApi = window.diecloud || {};
 const MAX_ATTACH_TEXT = 12000;
 const IMAGE_ATTACH_RE = /\.(png|jpe?g|gif|webp|bmp|svg|heic|tiff?|ico)$/i;
 const FALLBACK_IMAGE_ATTACH_MAX_MB = 15;
+
+/**
+ * 落盘作用域 = **当前会话**（只用来决定「在哪台机器上落盘」）。
+ *
+ * 附件库是用户级的（本机 `<userData>/gateway-readable/attachments`、远端
+ * `<远端 HOME>/.dieyun/attachments`），不落进任何工作区 —— 所以不传路径、只传会话 id，
+ * 由 Main 按会话解析远端/本机（`main/ipc/attachments.js#resolveStageScope`），
+ * 渲染层不拼第二份逻辑。
+ *
+ * 为什么不能省掉这个 id：远端那份附件在**远端主机**上，读回时要知道去哪台机器
+ * （`fs_read_file` 的远端目标由会话作用域解析，见 `chatImageReadParams`）。
+ */
+function attachmentStageSessionId() {
+  return typeof currentSessionId !== 'undefined' && currentSessionId
+    ? String(currentSessionId)
+    : '';
+}
 
 /** 图片附件体积上限的唯一来源是 agent-limits.chatImagePreviewMaxMb（勿在此硬编码第二份）。 */
 function attachmentImageMaxBytes() {
@@ -121,7 +138,7 @@ async function readAttachmentBase64(att) {
 
 async function addAttachmentsFromPaths(paths) {
   if (!paths || !paths.length || !attachmentsApi.stageFiles) return;
-  const staged = await attachmentsApi.stageFiles(paths);
+  const staged = await attachmentsApi.stageFiles(paths, { sessionId: attachmentStageSessionId() });
   for (const s of staged) {
     if (isImageAttachment(s) && gwState.authed && s.path && typeof gatewayCall === 'function') {
       try {
@@ -216,15 +233,21 @@ async function addAttachmentFromBase64(name, base64, mime) {
   const normalized = normalizeAttachmentBase64(base64);
   if (!normalized) throw new Error('粘贴图片数据为空');
 
+  // 落盘失败**不许吞**：吞掉就只能退成"只在内存里"的一份（`_pasteOnly`，没有 path），
+  // 本轮图发得出去、历史里连附件条目都不会留下（`slimAttachmentForPersist` 对没有 path 的
+  // 条目返回 null）—— 而界面刚才还提示过「已添加图片」。这里让错误向上抛，粘贴入口
+  // （`handleComposerPaste` 的 catch）会如实告诉用户为什么没加上（远端未连接 / 主目录未知…）。
   let staged = null;
   if (attachmentsApi.stageBase64) {
-    try {
-      staged = await attachmentsApi.stageBase64({ name, base64: normalized, mime });
-    } catch (err) {
-      console.warn('stageBase64 failed, keep in-memory paste', err);
-    }
+    staged = await attachmentsApi.stageBase64({
+      name,
+      base64: normalized,
+      mime,
+      sessionId: attachmentStageSessionId()
+    });
   }
   if (!staged) {
+    // 没有落盘 API（非桌面入口）：只有在内存里这一份可用，发出去就算，不落库
     staged = {
       originalName: name,
       path: '',

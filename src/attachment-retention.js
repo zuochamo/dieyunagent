@@ -20,7 +20,6 @@ const fsp = fs.promises;
 const path = require('path');
 
 const { AGENT_LIMITS_DEFAULTS } = require('./agent/agent-limits');
-const { resolveAttachmentsDir } = require('./attachment-store');
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif']);
 /** 可原地重编码的格式：其它容器（gif 动画 / webp / bmp）不动，避免破坏内容 */
@@ -216,14 +215,16 @@ async function downsampleOne(target, item, cfg, decodeImage) {
  * 按容量上限修剪附件图片：超限时从最旧的开始原地降采样。
  *
  * @param {object} [opts]
- * @param {object} [opts.localGateway] Gateway（解析工作区与 ssh）
- * @param {{ kind: 'local'|'ssh', dir: string, ssh?: object }} [opts.target] 直接指定目录（测试用）
+ * @param {{ kind: 'local'|'ssh', dir: string, ssh?: object } | null} [opts.target]
+ *   附件目录（唯一来源：`attachment-store.resolveAttachmentsDir` 用**会话工作区目标**算出来的那一份）。
+ *   这里不再自己按 `localGateway.getWorkspace()` 推一遍 —— 落盘在会话 worktree、修剪却按界面目录，
+ *   两边一旦不同就是「一边涨、一边没人管」。
  * @param {object} [opts.limits] agent-limits 解析结果
  * @param {Function} [opts.decodeImage] 解码器替身（测试用）
  * @returns {Promise<{ skipped?: string, totalBytes: number, downsized: number, freedBytes: number, checked: number }>}
  */
 async function pruneAttachmentImages(opts = {}) {
-  const target = opts.target || resolveAttachmentsDir(opts.localGateway || null);
+  const target = opts.target || null;
   const base = { totalBytes: 0, downsized: 0, freedBytes: 0, checked: 0 };
   if (!target) return { ...base, skipped: 'no-workspace' };
   const cfg = resolveRetentionLimits(opts.limits);

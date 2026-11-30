@@ -1,4 +1,4 @@
-/* global window, document, $, escapeHtml, settings, getBuiltinApiConfig, getCustomModelApiConfig, getTextModelId, openModelSettingsModal, pendingAttachments, isImageAttachment, gwState, currentSessionId, sessionActiveRuns, gatewayCall, refreshHistoryList, updateWorkspaceLabel, invalidateWorkspaceArtifacts, renderArtifactsList, initComposerPasteAndDrop, initComposerMentionMenu, initComposerVoice, initComposerPathPerm, addAttachmentsFromPaths, initWorkspacePicker, restartTerminalSession, isSupplierModelEnabled, getSupplierById, supplierDisplayName, renderSuppliersList, normalizeSettings, saveSettings, refreshRemoteGatewayMeta, resetRemoteGatewayClient, ensureDefaultWorkspaceEditor, isActiveSessionSwitch, noteResolvedModelRoute, forgetResolvedModelRoute */
+/* global window, document, $, appendBubble, escapeHtml, settings, getBuiltinApiConfig, getCustomModelApiConfig, getTextModelId, openModelSettingsModal, pendingAttachments, isImageAttachment, gwState, currentSessionId, sessionActiveRuns, gatewayCall, refreshHistoryList, updateWorkspaceLabel, invalidateWorkspaceArtifacts, renderArtifactsList, initComposerPasteAndDrop, initComposerMentionMenu, initComposerVoice, initComposerPathPerm, addAttachmentsFromPaths, initWorkspacePicker, restartTerminalSession, isSupplierModelEnabled, getSupplierById, supplierDisplayName, renderSuppliersList, normalizeSettings, saveSettings, refreshRemoteGatewayMeta, resetRemoteGatewayClient, ensureDefaultWorkspaceEditor, isActiveSessionSwitch, noteResolvedModelRoute, forgetResolvedModelRoute, showAgentToast */
 const composerApi = window.diecloud || {};
 
 // ---------- 输入区模型选择 ----------
@@ -942,9 +942,20 @@ function initComposerToolbar() {
   const btnFile = $('btn-upload-file');
   if (btnFile && composerApi.pickFiles && composerApi.stageFiles) {
     btnFile.addEventListener('click', async () => {
-      const paths = await composerApi.pickFiles();
-      if (!paths || !paths.length) return;
-      await addAttachmentsFromPaths(paths);
+      // 落盘失败要有人说话：拖拽那条路已有 catch（`renderer-attachments.js#initComposerPasteAndDrop`），
+      // 按钮这条没有就是「选完文件界面毫无反应」。
+      try {
+        const paths = await composerApi.pickFiles();
+        if (!paths || !paths.length) return;
+        await addAttachmentsFromPaths(paths);
+      } catch (err) {
+        const msg = String((err && err.message) || err || '未知原因');
+        if (typeof showAgentToast === 'function') {
+          showAgentToast('附件添加失败', msg.slice(0, 200), { variant: 'error' });
+        } else {
+          appendBubble('assistant', `附件添加失败：${msg}`, { error: true });
+        }
+      }
     });
   }
 }

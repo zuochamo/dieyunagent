@@ -234,10 +234,11 @@ function attachmentReadPath(att) {
  * **要带会话作用域**，且用既有唯一实现 `withSessionRpcScope`（`renderer-gateway.js`：
  * sessionId + 该会话的工作区根），不在渲染层再拼一份。
  *
- * 为什么非带不可：附件落在「发送时那个工作区的 `.dieyun/attachments/`」里（SSH 会话就是它
- * 自己那份 worktree）。不带作用域时 Gateway 只能按**当前视图工作区**解析路径 —— 在 A 会话里
- * 看 B 会话的历史图、或重启后视图工作区还没切回来时，远端白名单会拒掉另一份 worktree 的路径，
- * 界面就只剩一句「图片读取失败」。
+ * 为什么非带不可：附件落在用户级附件库里（本机 `<userData>/gateway-readable/attachments`、
+ * 远端 `<远端 HOME>/.dieyun/attachments`，见 `attachment-store.js`），远端那一份只在
+ * **远端主机**上。`fs.read_file` 去哪台机器、用哪套允许根，全由这次调用的会话作用域解析 ——
+ * 不带作用域时 Gateway 只能按当前视图工作区猜：在 A 会话里看 B 会话的历史图、或重启后视图
+ * 还没切回来时，远端目标解析不出来或落到另一台机器，界面就只剩一句「图片读取失败」。
  */
 function chatImageReadParams(att, sessionId, maxBytes) {
   return withSessionRpcScope(

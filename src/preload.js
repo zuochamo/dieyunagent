@@ -161,7 +161,9 @@ contextBridge.exposeInMainWorld('diecloud', {
   parseAgentsMdMaintainer: (payload) => ipcRenderer.invoke('agents-md:parse-maintainer', payload),
   pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
   pickFiles: () => ipcRenderer.invoke('dialog:pick-files'),
-  stageFiles: (paths) => ipcRenderer.invoke('files:stage', paths),
+  // sessionId 决定附件落在哪：Main 用它解析**会话工作区**（与历史图片读回同一个根）。
+  stageFiles: (paths, opts) =>
+    ipcRenderer.invoke('files:stage', { paths, sessionId: (opts && opts.sessionId) || '' }),
   stageBase64: (payload) => ipcRenderer.invoke('files:stage-base64', payload),
   readClipboardImage: () => ipcRenderer.invoke('clipboard:read-image'),
   /** 用系统播放器打开（媒体播不了时的兜底）；路径由 Main 经 Gateway 校验解析 */

@@ -2149,6 +2149,11 @@ body.composer-resizing {
   background: rgba(127, 127, 127, 0.08);
   cursor: zoom-in;
 }
+/* `hidden` 只是 UA 的 `display:none`，上面这条 `display:block` 会把它盖掉 ——
+   图还没读回来（`hidden = true`）时就会露出一块破图图标，看着像「图坏了」而不是「读取中」。 */
+.msg-user-image img[hidden] {
+  display: none;
+}
 .msg-user-image.is-expanded {
   max-width: min(760px, 72vw);
 }
