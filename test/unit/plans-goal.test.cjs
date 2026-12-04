@@ -535,3 +535,54 @@ describe('对话里建目标型计划：参数契约', () => {
     expect(bad.error).toContain('complete');
   });
 });
+
+/**
+ * 收尾那一刻顺带回报「清单还有几条没勾」时，**不许**在 `plan.goal` 整个不存在的
+ * （非目标型 / 老计划）上抛 TypeError —— 那会把一次本来能收的收尾变成工具崩溃。
+ * 形状口径与 `goalChecks(plan)` 一致：`plan.goal` 可以没有。
+ */
+describe('goal_finish：清单未勾项的回灌不依赖 plan.goal 一定存在', () => {
+  const { createGoalsHandlers } = require('../../src/agent/main-tools/goals');
+
+  function handlersFor(plan) {
+    return createGoalsHandlers({
+      getAgentLimits: () => ({ ...AGENT_LIMITS_DEFAULTS }),
+      userDataPath: os.tmpdir(),
+      plansStore: {
+        get: () => plan,
+        recordClaim() {},
+        setOutcome() {}
+      },
+      gateway: null,
+      sessionGoalStore: {},
+      judgeGoalFinish,
+      goalChecks,
+      runGoalCheck,
+      factLine: (f) => String((f && f.command) || '')
+    });
+  }
+
+  it('plan.goal 不存在：收尾照样成功，不带 undoneTodos', async () => {
+    const handlers = handlersFor({ id: 'p1', name: '定时跑', trigger: 'schedule', prompt: '跑一下' });
+    const res = await handlers.goal_finish({ outcome: 'complete' }, { planId: 'p1' });
+    expect(res.ok).toBe(true);
+    expect(res.accepted).toBe(true);
+    expect(res.undoneTodos).toBeUndefined();
+    expect(res.hint).not.toContain('没勾');
+  });
+
+  it('plan.goal 有未勾清单：把这几项交回模型（计划目标同一条路）', async () => {
+    const handlers = handlersFor({
+      id: 'p2',
+      name: '目标型',
+      trigger: 'goal',
+      prompt: '做到',
+      goal: { objective: '做到', checks: [], todos: [{ text: '甲' }, { text: '乙', done: true }] },
+      evidence: []
+    });
+    const res = await handlers.goal_finish({ outcome: 'complete' }, { planId: 'p2' });
+    expect(res.accepted).toBe(true);
+    expect(res.undoneTodos).toEqual(['甲']);
+    expect(res.hint).toContain('还有 1 条没勾');
+  });
+});

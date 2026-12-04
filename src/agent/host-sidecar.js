@@ -11,6 +11,29 @@ function isVirtualWorkspacePath(workspacePath) {
   return isRemoteWorkspacePath(workspacePath);
 }
 
+/**
+ * Windows 扩展长度前缀 → 普通形式（`\\?\C:\…` → `C:\…`，`\\?\UNC\srv\share\…` → `\\srv\share\…`）。
+ *
+ * 为什么必须在这里容忍：`std::fs::canonicalize` 在 Windows 上吐的就是带前缀的形式，于是
+ * 「同一个文件」在 Rust 那边的字符串与 Node 白名单里的根**按字面不相等**。旧账本 / 旧
+ * trace 里已经存着这种路径（`imagePaths` 会随 trace 落库），只修产出侧修不回历史。
+ *
+ * 2026-12-01 实测的后果：SSH 会话里一张本机截图（`\\?\C:\…\tool-output\vision\17\x.png`）
+ * 因为 `isPathInside` 比不中而被判成「不是本机副本」，接着 `getRemoteFs().readFile()` 拿去
+ * Linux 主机上找 `C:\Users\…` —— ENOENT，回答区一片空白。产出侧的同类修复在
+ * `dieyun-base/config.rs:display_path`（Rust 不再吐这个形式），这里管的是「已经存下来的」。
+ */
+function stripWindowsExtendedPrefix(p) {
+  const s = String(p == null ? '' : p);
+  if (!s) return '';
+  if (s.startsWith('\\\\?\\UNC\\')) return `\\\\${s.slice(8)}`;
+  if (s.startsWith('\\\\?\\')) return s.slice(4);
+  // 正斜杠写法（`//?/C:/…` / `//?/UNC/srv/share/…`）：路径分隔符也一起归一成反斜杠
+  if (/^\/\/\?\/UNC\//i.test(s)) return `\\\\${s.slice(8)}`.replace(/\//g, '\\');
+  if (s.startsWith('//?/')) return s.slice(4).replace(/\//g, '\\');
+  return s;
+}
+
 function hostSidecarRoots(userDataPath) {
   const base = userDataPath || path.join(os.homedir(), '.dieyun');
   return {
@@ -21,7 +44,7 @@ function hostSidecarRoots(userDataPath) {
 
 function isPathInside(parent, child) {
   const p = path.resolve(parent);
-  const c = path.resolve(child);
+  const c = path.resolve(stripWindowsExtendedPrefix(child));
   const pn = process.platform === 'win32' ? p.toLowerCase() : p;
   const cn = process.platform === 'win32' ? c.toLowerCase() : c;
   return cn === pn || cn.startsWith(pn + path.sep);
@@ -46,7 +69,9 @@ function matchVirtualRel(posixPath, prefix) {
  * Returns an absolute local path, or null if this is a normal workspace file.
  */
 function resolveHostSidecarLocalPath(filePath, opts = {}) {
-  const raw = String(filePath || '').trim();
+  // 先归一 Windows 扩展长度前缀：`path.resolve` 不会剥它，`isPathInside` 就比不中，
+  // 于是一个**本机副本**被判成「普通工作区文件」→ SSH 会话里被发到远端去找（见上方注释）。
+  const raw = stripWindowsExtendedPrefix(String(filePath || '').trim());
   if (!raw) return null;
   const roots = hostSidecarRoots(opts.userDataPath);
 
@@ -76,6 +101,7 @@ function workspaceRelativeSpillPath(runKey, fileName) {
 module.exports = {
   isVirtualWorkspacePath,
   hostSidecarRoots,
+  stripWindowsExtendedPrefix,
   resolveHostSidecarLocalPath,
   workspaceRelativeSpillPath
 };

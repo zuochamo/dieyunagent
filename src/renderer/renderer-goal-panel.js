@@ -170,9 +170,22 @@ function goalTodoHtml(view) {
         }<span>${escapeGoalText(t.text)}</span></li>`
     )
     .join('');
+  /**
+   * 收尾的目标不会再有人来勾了：未勾项要**明确说成「按没做留下」**。
+   *
+   * 收尾只核对声明的验收命令（清单是模型自述的计划，不参与判定），所以「已完成 + ⬜⬜」
+   * 是正常组合；不加这句话时，用户只会读成「任务结束了清单还没更新」
+   * （2026-12-02 现场就是这么问的）。代码不替它勾 —— 只把这件事说清楚。
+   */
+  const undone = todos.filter((t) => !t.done).length;
+  const closedNote =
+    undone && goalIsClosed(view)
+      ? `<p class="goal-panel-note">收尾时还有 ${undone} 条没勾 —— 清单是计划，验收看上面的命令；这几项按「没做」留在这里。</p>`
+      : '';
   return `<div class="goal-section">
     <div class="goal-section-title">推进清单（${view.todosDone}/${view.todosTotal}）</div>
     <ul class="goal-todo-list">${items}</ul>
+    ${closedNote}
   </div>`;
 }
 

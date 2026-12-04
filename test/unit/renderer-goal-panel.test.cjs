@@ -280,3 +280,26 @@ test('面板不在前台时，重绘补的那一拍不打 IPC（可见时才取�
   assert.equal(calls, 1);
   assert.equal(mod.els.get('goal-panel-meta').textContent, '进行中 · 第 3/12 轮');
 });
+
+/**
+ * 2026-12-02 现场问的：「任务结束了，目标还有几条没划掉」。
+ *
+ * 收尾只核对声明的验收命令（清单是模型自述的计划，不参与判定），所以「已完成 + ⬜」
+ * 是正常组合。面板不许替模型勾（那是伪造自述），但必须把这件事说清楚，
+ * 否则读起来就是「任务结束了清单还没更新」。
+ */
+test('已收尾但清单还有未勾项：说清「按没做留在这里」，不替模型勾', () => {
+  const mod = loadModule();
+  const closed = { outcome: 'complete', completedAt: '2026-12-02T01:40:03.000Z', superseded: false };
+  mod.renderGoalPanel(sampleView(closed), '');
+  const html = mod.els.get('goal-panel-body').innerHTML;
+  assert.match(html, /收尾时还有 1 条没勾/);
+  assert.match(html, /清单是计划，验收看上面的命令/);
+  // 未勾项仍是 ⬜：不伪造勾选，也不隐藏它
+  assert.match(html, /⬜/);
+  assert.match(html, /推进清单（1\/2）/);
+
+  // 未收尾时不加这句：那时未勾项是「待办」，不是「没做」
+  mod.renderGoalPanel(sampleView(), '');
+  assert.doesNotMatch(mod.els.get('goal-panel-body').innerHTML, /收尾时还有/);
+});

@@ -46,7 +46,18 @@ function artifactPathFromTool(tool) {
   return toolArtifactPath(tool);
 }
 
-/** 同一路径可能同时出现在会话产物与目录列表里，取最完整（最长）的那个 */
+/**
+ * 同一路径可能同时出现在会话产物与目录列表里，取最完整（最长）的那个。
+ *
+ * **不在这里做工作区映射**（`applyWorkspaceArtifactPath`）：那条映射的正主是 Gateway ——
+ * `fs.read_file` 的 `resolveFsTarget`（本机 / 远端 / `local:` / `.dieyun/tool-output` 宿主副本）
+ * 才是「这个路径在哪台机器、哪个命名空间」的唯一判定。渲染层提前把它翻成「远端根 + 相对路径」，
+ * 恰好会把 SSH 会话的**宿主副本虚拟路径**（`.dieyun/tool-output/vision/…`，字节在**本机**
+ * userData 下）拼成远端主机上的路径 —— 那边没有这个文件，图就静默没了。
+ *
+ * 需要「显示成工作区绝对路径」的调用点（编辑器 / 页签标题）自己显式调
+ * `applyWorkspaceArtifactPath(...)`，别把它藏进读路径里。
+ */
 function resolveArtifactReadPath(filePath) {
   const fp = String(filePath || '').trim();
   if (!fp) return fp;
@@ -57,7 +68,7 @@ function resolveArtifactReadPath(filePath) {
       if (String(art.path).length > best.length) best = art.path;
     }
   }
-  return applyWorkspaceArtifactPath(best);
+  return best;
 }
 
 async function readArtifactFileText(filePath) {

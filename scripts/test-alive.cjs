@@ -638,6 +638,51 @@ async function main() {
     }
   });
 
+  // 2026-12-02 07:42 实测：应用退出把在跑的心跳轮掐断，那一轮的中止留痕写不进账本
+  // （core 先停了），于是抛回一句 `dieyun-core 未就绪`，抽屉里记成「醒来失败」——
+  // 中止是我们自己叫停的，不该出现在失败那一栏。
+  okAsync('唤醒轮被中止（应用退出 / 关总开关）记 WAKE_SKIPPED，不记 WAKE_ERROR', async () => {
+    const root = mkTmp('wake-aborted');
+    const t0 = Date.UTC(2026, 0, 1);
+    let started = null;
+    const startedP = new Promise((resolve) => {
+      started = resolve;
+    });
+    const rt = createAliveRuntime({
+      userDataPath: root,
+      limits: Object.assign({}, AGENT_LIMITS_DEFAULTS, { aliveTickIntervalMs: TICK }),
+      now: () => t0,
+      rng: seededRng(9),
+      turnRunner: ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          started();
+          const bomb = () => {
+            const err = new Error('已停止');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          if (signal.aborted) bomb();
+          else signal.addEventListener('abort', bomb, { once: true });
+        })
+    });
+    try {
+      const wake = rt.wakeNow();
+      await startedP;
+      rt.stop(); // 关总开关 / 应用退出：中止这一轮
+      await wake;
+      const events = rt.decisions(50);
+      const errors = events.filter((e) => e.kind === 'WAKE_ERROR');
+      const skipped = events.filter((e) => e.kind === 'WAKE_SKIPPED');
+      assert.strictEqual(errors.length, 0, '中止不该被记成「醒来失败」');
+      assert.strictEqual(skipped.length, 1, '要留痕：这一轮没跑完是因为被叫停');
+      assert.strictEqual(skipped[0].reason, 'aborted');
+      assert.ok(!events.some((e) => e.kind === 'WAKE_END'), '被叫停的一轮不写收尾账（不结算 token / 时长）');
+    } finally {
+      rt.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   ok('未收尾的目标型计划：进事实块；已收尾与非目标型不进', () => {
     const cfg = testCfg();
     const t0 = Date.UTC(2026, 0, 1);

@@ -68,6 +68,7 @@ const {
   visionOmitText,
   visionTokensForSize
 } = require('./vision-image');
+const { isLocalPathRef } = require('../gateway/host-local');
 
 /**
  * 用文件头魔数判断 base64 是否为图片，并给出准确的 mime。
@@ -525,7 +526,12 @@ function createMainToolBridge(deps) {
     const base64 = typeof raw.data === 'string' ? raw.data : '';
     const mime = sniffImageMime(base64);
     if (!mime) return raw;
-    const path = raw.path || args.filePath;
+    // 凭证要能**再被读一次**（界面渲染回答里的图也走这份路径）：
+    // 本机文件读回来的是 Windows realpath（`\\?\C:\…`），这个形状在 SSH 会话里只会被当成
+    // 远端路径（名字空间标记丢了）；模型给的 `local:C:\…` 才是那条通道认的地址。
+    const path = isLocalPathRef(args.filePath)
+      ? String(args.filePath).trim()
+      : raw.path || args.filePath;
     if (raw.truncated === true) {
       return {
         ok: false,

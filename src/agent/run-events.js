@@ -137,18 +137,61 @@ const TERMINAL_RUN_EVENT_TYPES = new Set([
 ]);
 
 /**
+ * 这条 trace 是不是「只有准备区那一行」（`phase:'prep'` + `prepSteps`）。
+ *
+ * 与 Renderer 的 `isPrepOnlyTrace`（`renderer-agent-prep.js`）同一判据的两份镜像：
+ * 这里是事件消费侧（同时给 Main / Renderer 用），不能 require 渲染层脚本，
+ * 所以判据只能各写一遍 —— 改的时候两边一起改。
+ * @param {unknown} trace
+ */
+function isPrepOnlyTraceValue(trace) {
+  return !!(
+    Array.isArray(trace) &&
+    trace.length === 1 &&
+    trace[0] &&
+    trace[0].phase === 'prep' &&
+    trace[0].prepSteps
+  );
+}
+
+/**
  * @param {object} live sessionActiveRuns entry
  * @param {ReturnType<typeof createAgentRunEvent>} event
  */
 function applyAgentRunEventToLive(live, event) {
   if (!live || !event) return live;
-  if (Array.isArray(event.trace)) {
-    const keepThinking =
-      event.type === AGENT_RUN_EVENT_TYPES.PREP &&
-      live.inPrepPhase === false &&
-      Array.isArray(live.trace) &&
-      live.trace.length > 0;
-    if (!keepThinking) live.trace = event.trace;
+  /**
+   * 已经流出来的**真思考**（不是准备区骨架）。
+   *
+   * 为什么要单独算一次：准备区（prep）是「上下文 / 工具 / 远程索引正在组装」的窄面板，
+   * 它的更新只该改自己那几行步骤，**永远不该盖掉已经流出来的思考**。旧实现只在
+   * 「first 那次 prep」守住了（`live.inPrepPhase === false` 才 keep），而每个 prep 事件
+   * 都会把 `inPrepPhase` 置回 true —— 于是**第二次** prep 更新就把 `live.trace` 换成
+   * prep 单行：界面上整个思考区消失，只剩准备区骨架在动（2026-12-01 报障：SSH 会话里
+   * 切回一个还在跑的对话，思考区整块不见、只有晃动效果，再切一次又好）。
+   * SSH 会话尤其容易撞上：`remote_core` 远程索引这一步每轮都会补 prep 事件，且常常晚到。
+   */
+  const hasLiveThinking =
+    Array.isArray(live.trace) && live.trace.length > 0 && !isPrepOnlyTraceValue(live.trace);
+  const incomingIsPrepOnly =
+    event.type === AGENT_RUN_EVENT_TYPES.PREP && isPrepOnlyTraceValue(event.trace);
+  const incomingIsThinking =
+    Array.isArray(event.trace) && event.trace.length > 0 && !isPrepOnlyTraceValue(event.trace);
+  const incomingIsEmptyTrace = Array.isArray(event.trace) && event.trace.length === 0;
+  /**
+   * 三种「不许覆盖」的情形，判据统一是「手上已经有真思考」：
+   *   1. prep-only 事件（准备区更新的常态）；
+   *   2. **空 trace 事件** —— `createAgentRunEvent` 对缺省 trace 给 `undefined`（不覆盖），
+   *      但调用方显式传 `[]` 时会真的落到这里；一轮里只要出现过一次，思考区就被清空
+   *      （与 prep 那次同一个观感：整块没了）；
+   *   3. 其余照常覆盖（真 trace 是权威）。
+   */
+  if (
+    Array.isArray(event.trace) &&
+    !(incomingIsPrepOnly && hasLiveThinking) &&
+    !(incomingIsEmptyTrace && hasLiveThinking)
+  ) {
+    live.trace = event.trace;
   }
   // 终态事件表达的是状态：createAgentRunEvent 会把缺省 streamContent 规整成 ''，
   // 若照抄就会把已经流式渲染好的正文抹掉（气泡只剩思考区，重载会话才又出现）。
@@ -157,15 +200,19 @@ function applyAgentRunEventToLive(live, event) {
   if (incomingStream || !TERMINAL_RUN_EVENT_TYPES.has(event.type)) {
     live.streamContent = incomingStream;
   }
-  if (incomingStream.trim()) {
+  // 正文或**真思考**到了，准备区就结束了。缺了 incomingIsThinking 这一支，准备阶段会在
+  // 思考已经流出来之后仍挂着 `inPrepPhase = true`（流式正文常为空），于是一个晚到的 prep
+  // 事件就能把思考区换掉 —— 见下面两处 prep 分支。
+  if (incomingStream.trim() || incomingIsThinking) {
     live.inPrepPhase = false;
   }
   if (event.meta && Array.isArray(event.meta.prepSteps)) {
     live.prepSteps = event.meta.prepSteps.map((s) => ({ ...s }));
-    live.inPrepPhase = true;
+    // 已经有真思考就不再回到准备区：否则下一次 prep 更新会把思考区换掉（见上）
+    if (!hasLiveThinking) live.inPrepPhase = true;
   }
   if (event.type === AGENT_RUN_EVENT_TYPES.PREP && Array.isArray(event.trace) && event.trace[0]?.prepSteps) {
-    live.inPrepPhase = true;
+    if (!hasLiveThinking) live.inPrepPhase = true;
     live.prepSteps = event.trace[0].prepSteps.map((s) => ({ ...s }));
   }
   if (event.hitRoundLimit || event.type === AGENT_RUN_EVENT_TYPES.ROUND_LIMIT) {

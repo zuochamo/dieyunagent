@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use dieyun_base::config::{normalize_read_params, AppConfig};
+use dieyun_base::config::{display_path, normalize_read_params, AppConfig};
 use dieyun_base::error::CoreError;
 
 #[derive(Debug, Serialize)]
@@ -48,7 +48,7 @@ pub fn read_file(
         return Ok(ReadFileResult {
             data: String::new(),
             encoding: enc.to_string(),
-            path: safe.to_string_lossy().into_owned(),
+            path: display_path(&safe),
             size,
             offset,
             next_offset: offset,
@@ -86,7 +86,7 @@ pub fn read_file(
     Ok(ReadFileResult {
         data,
         encoding: enc.to_string(),
-        path: safe.to_string_lossy().into_owned(),
+        path: display_path(&safe),
         size,
         offset: start,
         next_offset,

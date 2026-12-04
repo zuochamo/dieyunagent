@@ -125,6 +125,49 @@ test('traceToolMediaPaths：结构化凭证 / 落盘路径 / 失败与进行中�
   assert.deepEqual(figures.traceToolMediaPaths(null), []);
 });
 
+test('traceToolMediaPaths：落库 trace 里没有 result 时，凭证在工具行自己的 imagePaths 上', () => {
+  // 真实形状（agent_traces.trace_json，2026-12-01 取样）：工具行有 imagePaths、没有 result
+  // —— `live-loop-trace` 的 CARD_TOOL_KEYS 与 `trace-display` 的 TOOL_DROP_FIELDS 都会丢掉 result。
+  const computer = figures.traceToolMediaPaths({
+    name: 'computer',
+    toolArgs: { action: 'screenshot' },
+    imagePaths: ['.dieyun/tool-output/vision/ba/deadbeef.png', 'notes.txt'],
+    summary: '完成',
+    pending: false,
+    failed: false
+  });
+  assert.deepEqual(computer, ['.dieyun/tool-output/vision/ba/deadbeef.png'], 'computer 截图必须能出图');
+
+  const observe = figures.traceToolMediaPaths({
+    name: 'browser_observe',
+    toolArgs: { screenshot: true, delayMs: 2500 },
+    imagePaths: ['.dieyun/tool-output/vision/ba/cafe.png'],
+    failed: false,
+    pending: false
+  });
+  assert.deepEqual(observe, ['.dieyun/tool-output/vision/ba/cafe.png'], 'browser_observe 截图同样能出图');
+
+  // 失败 / 进行中仍然不算
+  assert.deepEqual(
+    figures.traceToolMediaPaths({ name: 'computer', imagePaths: ['a.png'], failed: true }),
+    []
+  );
+});
+
+test('SSH 会话的本机命名空间（local: 前缀）也必须是可渲染媒体', () => {
+  // `local:` 是「这台机器」的机器标记（src/gateway/host-local.js），不是 URL scheme。
+  // SSH 会话里模型读本机图片一定带它；当成协议拒掉，就只有 SSH 会话里「回答不出图」。
+  assert.equal(figures.isRenderableAnswerMediaPath('local:C:\\Users\\me\\shot.png'), true);
+  assert.equal(figures.isRenderableAnswerMediaPath('local:/home/me/shot.png'), true);
+  assert.equal(figures.answerFigurePlaceholderHtml('本机截图', 'local:C:\\Users\\me\\shot.png').includes('answer-figure'), true);
+
+  // 真外链 / 内联仍然拒
+  assert.equal(figures.isRenderableAnswerMediaPath('https://e.com/a.png'), false);
+  assert.equal(figures.isRenderableAnswerMediaPath('data:image/png;base64,AA'), false);
+  assert.equal(figures.isRenderableAnswerMediaPath('file:///C:/a.png'), false);
+  assert.equal(figures.isRenderableAnswerMediaPath('local:'), false);
+});
+
 test('traceToolMediaPaths：账本里没有 result 时，截图工具靠 args 的存盘路径重建', () => {
   // 真实约束：agent_traces.trace_json 落库时会丢掉 result，只留 args。
   const replay = figures.traceToolMediaPaths({

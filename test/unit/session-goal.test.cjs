@@ -401,6 +401,54 @@ describe('工具端到端：goal_start / goal_check / goal_finish 打在会话�
     expect(goal.claims.some((c) => c.accepted === false)).toBe(true);
   });
 
+  /**
+   * 2026-12-02 现场：「任务结束了，目标还有几条没划掉」。
+   *
+   * 收尾只核对声明的验收命令（清单是模型自述，不参与判定），所以「已完成 + 清单没勾完」
+   * 是**正常**组合。代码不替它勾（那是伪造自述），但要在收尾这一刻把未勾项摆回给模型，
+   * 并要求它在结论里逐个说明 —— 否则面板就是「已完成」旁边挂着一排 ⬜。
+   */
+  test('收尾时清单还有没勾的：把这几项摆回给模型，并要求逐个说明', async () => {
+    const gateway = makeFakeGateway({ execResults: [{ code: 0, stdout: 'ok' }] });
+    const bridge = bridgeFor(gateway);
+    const ctx = { sessionId: 'sess-undone' };
+
+    await bridge.executeAgentTool(
+      'goal_start',
+      {
+        objective: '做两件事',
+        checks: [{ command: 'npm test' }],
+        todos: [{ text: '第一件' }, { text: '第二件', done: true }]
+      },
+      ctx
+    );
+    await bridge.executeAgentTool('goal_check', { command: 'npm test' }, ctx);
+    const finished = await bridge.executeAgentTool('goal_finish', { outcome: 'complete' }, ctx);
+
+    expect(finished.accepted).toBe(true);
+    // 只交出未勾的那一条；已勾的不啰嗦
+    expect(finished.undoneTodos).toEqual(['第一件']);
+    expect(finished.hint).toContain('还有 1 条没勾');
+    expect(finished.hint).toContain('第一件');
+    expect(finished.hint).toContain('结论里必须逐个说明');
+    // 收尾后清单不可改：提示不许教它「再去 goal_update 补勾」（那条路会被 GOAL_CLOSED 拒）
+    expect(finished.hint).not.toContain('用 goal_update 补勾');
+
+    // 清单全勾上时不多说一句
+    const clean = bridgeFor(makeFakeGateway({ execResults: [{ code: 0, stdout: 'ok' }] }));
+    const ctx2 = { sessionId: 'sess-all-done' };
+    await clean.executeAgentTool(
+      'goal_start',
+      { objective: '做一件事', checks: [{ command: 'npm test' }], todos: [{ text: '唯一一件', done: true }] },
+      ctx2
+    );
+    await clean.executeAgentTool('goal_check', { command: 'npm test' }, ctx2);
+    const cleanFinish = await clean.executeAgentTool('goal_finish', { outcome: 'complete' }, ctx2);
+    expect(cleanFinish.accepted).toBe(true);
+    expect(cleanFinish.undoneTodos).toBeUndefined();
+    expect(cleanFinish.hint).not.toContain('没勾');
+  });
+
   test('goal_update 整体替换清单，done 进度进到面板视图', async () => {
     const gateway = makeFakeGateway();
     const bridge = bridgeFor(gateway);
@@ -471,6 +519,22 @@ describe('已收尾的目标：历史标记与「新长任务另开一条」', (
     expect(text).toContain('已收尾');
     expect(text).toContain('goal_start');
     expect(text).toContain('不会被复用');
+  });
+
+  // 「收尾前理清清单」这句提醒只能出现在未收尾时：收尾后 goal_update 会被 GOAL_CLOSED 拒，
+  // 那时候再教它去改清单就是骗它。
+  test('注入块：未收尾且有未勾清单项时提醒收尾前理清；收尾后不再提', () => {
+    const open = normalizeSessionGoal({
+      goal: { objective: '推进两件事', checks: [{ command: 'npm test' }], todos: [{ text: 'a' }, { text: 'b', done: true }] }
+    });
+    const openText = renderSessionGoalBlock({ goal: open, limits: LIMITS });
+    expect(openText).toContain('未完成：a');
+    expect(openText).toContain('收尾前先把清单理清');
+
+    const closed = { ...open, outcome: 'complete' };
+    const closedText = renderSessionGoalBlock({ goal: closed, limits: LIMITS });
+    expect(closedText).toContain('未完成：a');
+    expect(closedText).not.toContain('收尾前先把清单理清');
   });
 
   test('已收尾的目标不再接受 goal_check / goal_update / goal_finish，但可以开新目标', async () => {

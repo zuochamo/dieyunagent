@@ -9,7 +9,7 @@
  *      本文件的 `bindAnswerMarkdownMedia()` 填内容 —— 与 `bindAnswerMarkdownLinks()` 同构的
  *      第二个 bind pass，不是另一套渲染机制。图片按扩展名走 `<img>`，音视频走 `<video>/<audio>`。
  *   2. 本轮工具产出：trace 里「这个文件确实被产出 / 展示过」的结构信号，正文下方给一条缩略条。
- *      信号见 `traceToolMediaPaths()`（`tool.result.imagePaths` / 截图工具的 args.filePath /
+ *      信号见 `traceToolMediaPaths()`（`tool.imagePaths` / 截图工具的 args.filePath /
  *      以 base64 读图）。
  *
  * 为什么两条都要：只做 1 时 computer、browser_screenshot 的图不会出现在正文里（模型也不会替它
@@ -33,6 +33,18 @@ const ANSWER_FIGURE_SCAN_MAX = 24;
 const ANSWER_FIGURE_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 /** Windows 盘符（`C:\` / `C:/`）不是协议，先认它，否则会被当成 `c:` scheme */
 const ANSWER_FIGURE_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
+/**
+ * 本机命名空间前缀（`local:C:\...`，语义见 `src/gateway/host-local.js`）。
+ *
+ * **它不是协议**，是「这个路径指跑叠云这台机器」的机器标记：SSH 会话里模型读本机图片
+ * 一定会带它（否则路径会被当成远端）。当成 scheme 拒掉，SSH 会话里「回答里的本机截图」
+ * 就永远渲染不出来 —— 而本地会话永远见不到这个前缀，所以只有 SSH 会话会「图没了」。
+ */
+const ANSWER_FIGURE_LOCAL_PREFIX_RE = /^local:/i;
+
+function stripAnswerLocalPrefix(filePath) {
+  return String(filePath || '').trim().replace(ANSWER_FIGURE_LOCAL_PREFIX_RE, '');
+}
 
 function answerImageExtOk(filePath) {
   if (typeof IMAGE_ARTIFACT_RE === 'undefined' || !IMAGE_ARTIFACT_RE) return false;
@@ -56,7 +68,10 @@ function answerFigureExtOk(filePath) {
 function isRenderableAnswerMediaPath(src) {
   const p = String(src || '').trim();
   if (!p) return false;
-  if (!ANSWER_FIGURE_DRIVE_RE.test(p) && ANSWER_FIGURE_SCHEME_RE.test(p)) return false;
+  // `local:` 是机器标记不是协议：判 scheme 前先剥掉，扩展名仍按原串判
+  const shape = stripAnswerLocalPrefix(p);
+  if (!shape) return false;
+  if (!ANSWER_FIGURE_DRIVE_RE.test(shape) && ANSWER_FIGURE_SCHEME_RE.test(shape)) return false;
   return answerFigureExtOk(p);
 }
 
@@ -272,9 +287,124 @@ function queueAnswerFigureFill(fig, filePath) {
 }
 
 /**
+ * 「通道还没就绪」的失败：远端没连上 / 会话作用域解不出来 / Gateway 还没起。
+ *
+ * 判据不在这里另写一份：历史附件读图早就有同一套（`renderer-chat-bubbles.js`
+ * `isTransientChatImageError` + `CHAT_IMAGE_TRANSIENT_CODES`），渲染层同处一个全局作用域，
+ * 直接复用；拿不到那份实现时才退回同义的三个码。
+ */
+function isTransientAnswerFigureError(err) {
+  if (typeof isTransientChatImageError === 'function') return isTransientChatImageError(err);
+  const code = err && err.code ? String(err.code) : '';
+  return code === 'SSH_NOT_CONNECTED' || code === 'REMOTE_TARGET_UNRESOLVED' || code === 'GATEWAY_UNAVAILABLE';
+}
+
+/**
+ * 「这条路径确实不存在」的失败（被清理 / 移动 / 引用过期）。
+ *
+ * 第三类，与「通道没就绪」和「就是读不了」都不同：图真的没了，重试也没用，
+ * 但说成「读不出来」会让人以为是软件坏了。判据同样不在这里另写：
+ * Gateway 的 `fs.read_file` 已按 `path-policy.isPathMissingError` 归一成 `FILE_NOT_FOUND`
+ * （见 `renderer-chat-bubbles.js#isMissingImageError`）。
+ */
+function isMissingAnswerFigureError(err) {
+  return typeof isMissingImageError === 'function' ? isMissingImageError(err) : false;
+}
+
+/** 等通道就绪的回填：fig → 路径。与附件读图同一个事实源（`gateway:ssh-reconnected`）。 */
+const pendingAnswerFigureReads = new Map();
+let answerFigureRetryWired = false;
+
+function retryPendingAnswerFigureReads() {
+  const items = [...pendingAnswerFigureReads.entries()];
+  pendingAnswerFigureReads.clear();
+  for (const [fig, p] of items) {
+    if (!fig || !fig.isConnected) continue;
+    // 这一次没落地，把「已填过」的闸门放开，否则重试会被 fillAnswerFigure 的首行直接跳过
+    delete fig.dataset.answerFigureFilled;
+    void fillAnswerFigure(fig, p);
+  }
+}
+
+function wireAnswerFigureRetry() {
+  if (answerFigureRetryWired) return;
+  const api = typeof window !== 'undefined' ? window.diecloud : null;
+  if (!api || typeof api.onGatewaySshReconnected !== 'function') return;
+  answerFigureRetryWired = true;
+  api.onGatewaySshReconnected(() => retryPendingAnswerFigureReads());
+}
+
+function queueAnswerFigureRetry(fig, filePath) {
+  if (!fig) return;
+  // 先剪掉已经离场的节点：翻过的会话不该一直挂在表上
+  for (const node of pendingAnswerFigureReads.keys()) {
+    if (!node.isConnected) pendingAnswerFigureReads.delete(node);
+  }
+  pendingAnswerFigureReads.set(fig, String(filePath || ''));
+  wireAnswerFigureRetry();
+}
+
+/**
+ * 读不出来时**留下证据**，不静默消失。
+ *
+ * 旧行为是 `fig.remove()`：SSH 会话里图读不到（远端没连上 / 路径不在允许根 / 宿主副本
+ * 路径被拼错）时，界面只剩「模型写了一句『截图如下』然后什么都没有」—— 用户与排查者
+ * 都无法区分「没有图」和「有图但读不出来」（2026-12-01 同事报障就是这样卡住的）。
+ * 与历史附件读图失败（`renderer-chat-bubbles.js#hydrateChatImageAttachment`）同一口径：
+ * 界面上给一句人话，控制台给路径与错误码。
+ *
+ * 通道类失败（SSH 还没连上）说「等待远端连接」并排队等重连事件，不说成「读不出来」——
+ * 那不是「这张图没了」。
+ *
+ * 第三种是「文件确实已经不在了」（`FILE_NOT_FOUND`）：这一轮读过的截图被后面的命令删掉、
+ * 产物被工作区清理，引用就悬空了。它不是软件坏了，也不是通道问题，所以单独一句话。
+ */
+function markAnswerFigureUnreadable(fig, filePath, err) {
+  if (!fig) return;
+  const transient = !!(err && isTransientAnswerFigureError(err));
+  const missing = !!(err && !transient && isMissingAnswerFigureError(err));
+  // 只**藏起来**、不删节点：通道恢复后要拿同一个 `<img>` 再填一次
+  // （删掉的话 `fillAnswerFigure` 找不到 img 会直接 `fig.remove()`，重试永远失败）
+  const img = fig.querySelector('.answer-figure-img');
+  if (img) {
+    img.hidden = true;
+    img.removeAttribute('src');
+  }
+  fig.classList.remove('is-clickable');
+  fig.removeAttribute('role');
+  fig.removeAttribute('tabindex');
+  fig.removeAttribute('title');
+  fig.classList.add('answer-figure-unreadable');
+  let cap = fig.querySelector('.answer-figure-cap');
+  if (!cap) {
+    cap = document.createElement('span');
+    cap.className = 'answer-figure-cap';
+    fig.appendChild(cap);
+  }
+  const name = answerFigureName(filePath);
+  // 「读失败」与「读到了但不内联（超上限）」要分开说：前者是通道问题，后者是这张图太大
+  const why = transient
+    ? '等待远端连接，连上后自动显示'
+    : missing
+      ? '文件已不在（可能已被清理）'
+      : err
+        ? '图片读不出来'
+        : '图片未显示';
+  cap.textContent = name ? `${name} · ${why}` : why;
+  if (err && !transient) {
+    console.warn('[answer-figure] 图片读取失败', {
+      code: err.code || '',
+      message: String(err.message || err),
+      path: String(filePath || '')
+    });
+  }
+}
+
+/**
  * 按类型填内容：音视频挂 URL，图片读盘转 blob。
  *
- * 读不到 / 超过内联上限 / 容器已销毁 → 撤掉该占位。
+ * 读不到 / 超过内联上限 / 容器已销毁 → 图片占位保留成一句「读不出来」（见
+ * `markAnswerFigureUnreadable`），音视频走「用系统播放器打开」降级。
  * 图片的释放约定：blob URL 写进 `data-artifact-blob-url`，由 `revokeArtifactMediaBlobUrls(container)` 统一回收。
  */
 async function fillAnswerFigure(fig, filePath) {
@@ -291,12 +421,14 @@ async function fillAnswerFigure(fig, filePath) {
     return;
   }
   let url = null;
+  let failure = null;
   try {
     url =
       typeof loadArtifactImageObjectUrl === 'function'
         ? await loadArtifactImageObjectUrl(p)
         : null;
-  } catch {
+  } catch (err) {
+    failure = err;
     url = null;
   }
   const img = fig.querySelector('.answer-figure-img');
@@ -308,14 +440,25 @@ async function fillAnswerFigure(fig, filePath) {
         /* ignore */
       }
     }
-    fig.remove();
+    // 已经离场的节点没有「留下来」这一说；不是图片占位也不是我们的活
+    if (!img || !fig.isConnected) {
+      fig.remove();
+      return;
+    }
+    markAnswerFigureUnreadable(fig, p, failure);
+    // 通道还没就绪：等 `gateway:ssh-reconnected` 再读一次（不说成「这张图没了」）
+    if (failure && isTransientAnswerFigureError(failure)) queueAnswerFigureRetry(fig, p);
     return;
   }
+  // 读成功了就把排队项撤掉（可能是重连后补上的那一次），并把占位恢复成可点的大图
+  pendingAnswerFigureReads.delete(fig);
+  fig.classList.remove('answer-figure-unreadable');
   fig.dataset.artifactBlobUrl = url;
   fig.classList.add('is-clickable');
   fig.title = '点击放大查看';
   fig.setAttribute('role', 'button');
   fig.tabIndex = 0;
+  img.hidden = false;
   img.src = url;
   img.addEventListener('load', () => {
     // 图是异步长高的：落位后补一次跟底（与 mermaid 同一收尾口径）
@@ -348,11 +491,17 @@ function bindAnswerMarkdownMedia(root) {
  * 一条工具记录在界面上能渲染的媒体路径（**唯一判定**）。
  *
  * 四个来源，按「越结构化越优先」：
- *   - `tool.result.imagePaths`：Main 侧产图关卡写入的凭证（computer / MCP / 无落盘路径的
- *     browser_screenshot / 以 base64 读图）；只活在**实时** trace 里 —— 账本落库时会丢掉 result；
- *   - `tool.result.path` / `savePath`：browser_screenshot 自己的落盘参数（同样只活在实时 trace）；
+ *   - `tool.imagePaths`：Main 侧产图关卡写入的凭证（computer / MCP / 无落盘路径的
+ *     browser_screenshot / 以 base64 读图）。**这是 trace 里唯一能真正活到渲染层的那一份**：
+ *     `live-loop-trace` 的 CARD_TOOL_KEYS 与 `trace-display` 的 TOOL_DROP_FIELDS 都会丢掉
+ *     `tool.result`，所以凭证必须由 Main 提到工具行上（`liftToolImagePaths` 同一契约）。
+ *     2026-12-01 前这里读的是 `tool.result.imagePaths` —— 那个键在渲染层恒为 undefined，
+ *     于是 computer / browser_observe / MCP 的截图一条都渲染不出来（SSH 会话最明显：
+ *     那边的交付物就是截图）。
+ *   - `tool.result.imagePaths`：实时 trace（未经 CARD_TOOL_KEYS / TOOL_DROP_FIELDS 整形）里的同一份凭证。
+ *   - `tool.result.path` / `savePath`：browser_screenshot 自己的落盘参数（只活在实时 trace）；
  *   - `tool.toolArgs.filePath`：截图工具自己指定的存盘位置。这一条是历史 replay 的唯一来源
- *     （args 会随 trace 持久化），所以不能只认 result；
+ *     （args 会随 trace 持久化），所以不能只认结果；
  *   - `isImagePreviewToolCall()`：模型用 `fs_read_file` + `encoding=base64` 把图「给用户看过」，
  *     是既有判定（产物区同一来源），只看 args，历史 replay 也能重建。
  *
@@ -368,6 +517,7 @@ function traceToolMediaPaths(tool) {
     if (!v || !answerFigureExtOk(v)) return;
     if (out.indexOf(v) < 0) out.push(v);
   };
+  if (Array.isArray(tool.imagePaths)) for (const p of tool.imagePaths) push(p);
   const result = tool.result && typeof tool.result === 'object' ? tool.result : null;
   if (result) {
     if (Array.isArray(result.imagePaths)) for (const p of result.imagePaths) push(p);

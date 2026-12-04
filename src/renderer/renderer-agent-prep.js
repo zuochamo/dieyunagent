@@ -93,11 +93,16 @@ function emitAgentPrepUpdate(sessionId, steps, fields = {}) {
   const live = sessionActiveRuns.get(sid);
   if (live && !live.finished) {
     live.prepSteps = clonePrepSteps(steps);
+    /**
+     * 「已经流出来的真思考」——只要它在，准备区更新就只改自己的步骤行。
+     *
+     * 判据**不能**带 `live.inPrepPhase === false`：每个 prep 更新都会把 `inPrepPhase`
+     * 置回 true（`applyAgentRunEventToLive` 同样），于是第二次更新就 keep 不住，
+     * `live.trace` 被换成 prep 单行、整个思考区消失（与 run-events.js 同一处根因，
+     * 见那里的 hasLiveThinking 注释）。
+     */
     const keepThinking =
-      live.inPrepPhase === false &&
-      Array.isArray(live.trace) &&
-      live.trace.length > 0 &&
-      !isPrepOnlyTrace(live.trace);
+      Array.isArray(live.trace) && live.trace.length > 0 && !isPrepOnlyTrace(live.trace);
     if (!keepThinking) {
       live.inPrepPhase = true;
       live.trace = trace;

@@ -270,6 +270,22 @@ function isTransientChatImageError(err) {
   return CHAT_IMAGE_TRANSIENT_CODES.has(code);
 }
 
+/**
+ * 「这条路径确实不存在」（被清理 / 移动 / 引用过期）：`FILE_NOT_FOUND`。
+ *
+ * 判据只有一份，在 Gateway 侧：`fs.read_file` 用 `path-policy.isPathMissingError`
+ * （本机 `ENOENT` / SFTP `2`·`11` / 远端 RPC ENOENT）统一标成这个码。渲染层只认这个码，
+ * 不再对 message 做「No such file」之类的猜词。
+ *
+ * 为什么必须与「通道没就绪」分开：前者等重连会自愈，这个不会 —— 图真的没了。
+ * 2026-12-02 实测：模型在同一个回合里 `rm` 掉自己刚读过的截图，回答下面三个框全写
+ * 「图片读不出来」，用户以为是软件坏了。
+ */
+function isMissingImageError(err) {
+  const code = err && err.code ? String(err.code) : '';
+  return code === 'FILE_NOT_FOUND';
+}
+
 /** 等通道就绪的图片：img → { statusEl, att }。重连事件到达后各试一次，然后出队。 */
 const pendingChatImageReads = new Map();
 let chatImageRetryWired = false;
@@ -366,7 +382,11 @@ async function hydrateChatImageAttachment(img, statusEl, att) {
       queuePendingChatImageRead(img, statusEl, att);
       return;
     }
-    if (statusEl) statusEl.textContent = '图片读取失败';
+    if (isMissingImageError(err)) {
+      // 图真的没了（附件库被修剪 / 文件被移走）：重试没用，也不能说成「读取失败」那种软件故障。
+      // 照样要留证据（下面那条 warn）——「读不到」不许只剩界面上一句话。
+      if (statusEl) statusEl.textContent = '图片已不在（可能已被清理）';
+    } else if (statusEl) statusEl.textContent = '图片读取失败';
     // 失败原因不许只留在界面上的一句文案里：下次排查要能直接看到到底是哪条路径、什么错
     console.warn('[chat-image] 读取失败', {
       code: (err && err.code) || '',

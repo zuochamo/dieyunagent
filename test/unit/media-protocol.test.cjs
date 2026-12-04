@@ -33,7 +33,7 @@ function fakeGateway(files) {
     calls,
     async invokeRpc(method, params) {
       calls.push({ method, params });
-      assert.equal(method, 'artifact.read_file', '媒体协议只许走 artifact.read_file');
+      assert.equal(method, 'fs.read_file', '取字节只走 Gateway 的读 RPC，且用命名空间权威的 fs.read_file');
       const buf = files[params.filePath];
       if (!buf) throw new Error('ENOENT: no such file or directory');
       const offset = Number(params.offset) || 0;

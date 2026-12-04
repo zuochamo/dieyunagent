@@ -8,10 +8,12 @@
  *   一次性读进渲染进程既炸内存也不支持拖动进度。媒体要的是**可 seek 的 URL**，
  *   也就是 HTTP 那套 Range 语义 —— 所以这里给它一个自定义协议，按 Range 分块取字节。
  *
- * 字节从哪来：**不在这里重写白名单**。每一次分块都走 Gateway 的既有 RPC
- * `artifact.read_file`（offset / maxBytes），读权限、工作区根、远端映射全在 Gateway 里，
- * 本文件只是把「Range 请求」翻译成「几次分块读」。远端工作区也因此同样能播（字节经远端
- * agent 传输回来），且没有第二份路径策略。
+ * 字节从哪来：**不在这里重写白名单**。每一次分块都走 Gateway 的既有读 RPC
+ * `fs.read_file`（offset / maxBytes）。为什么是它而不是 `artifact.read_file`：命名空间
+ * （本机 / SSH 远端 / `local:` 机器标记 / `.dieyun/tool-output` 宿主副本）只有
+ * `fs.read_file` 的 `resolveFsTarget` 认全 —— 回答里的 `local:C:\…mp4` 走后者恒定读不到。
+ * 读权限、工作区根、远端映射全在 Gateway 里，本文件只是把「Range 请求」翻译成「几次分块读」。
+ * 远端工作区也因此同样能播（字节经远端 agent 传输回来），且没有第二份路径策略。
  *
  * 注册时机：`registerMediaScheme()` 必须在 app ready **之前**调用（Electron 的硬性要求）；
  * `attachMediaProtocol()` 在 ready 之后、拿到 localGateway 时调用。
@@ -114,7 +116,11 @@ function createMediaProtocolHandler({ getLocalGateway, log }) {
     if (sessionId) params.sessionId = sessionId;
     // 与渲染进程的 RPC 同一套上下文：多工作区 / 远端会话靠它定位到正确的目录
     if (workspacePath) params.runWorkspaceRoot = workspacePath;
-    return gateway.invokeRpc('artifact.read_file', params, { timeoutMs: MEDIA_READ_TIMEOUT_MS });
+    // 取字节的命名空间权威是 `fs.read_file`（`resolveFsTarget`：本机 / 远端 / `local:` /
+    // `.dieyun/tool-output` 宿主副本）。`artifact.read_file` 不认 `local:`：回答里的
+    // `local:C:\…mp4` 由它读会恒定失败（播不了 → 退成「用系统播放器打开」），
+    // 而渲染层已经放行这类媒体路径（见 renderer-answer-figures.js）。
+    return gateway.invokeRpc('fs.read_file', params, { timeoutMs: MEDIA_READ_TIMEOUT_MS });
   }
 
   function respondError(status, message) {

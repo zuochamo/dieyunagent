@@ -529,7 +529,18 @@ function renderSessionGoalBlock(input = {}) {
     // 措辞刻意叫「清单」而不是「进度」：面板上的进度条走的是**验收**（声明检查通过几条），
     // 清单是模型自报的计划。两件事同名会让模型以为勾满清单就等于可以收尾。
     lines.push(`清单：${done}/${g.todos.length} 项已完成`);
-    if (pending.length) lines.push(`未完成：${pending.slice(0, 12).join('、')}`);
+    if (pending.length) {
+      lines.push(`未完成：${pending.slice(0, 12).join('、')}`);
+      // 收尾只核对验收命令，清单不参与判定 —— 于是「已完成 + 几条没勾」会留在面板上。
+      // 收尾之后清单不可改（`main-tools/goals.js` 的 GOAL_CLOSED），所以提醒只能放在**收尾前**；
+      // 已暂停 / 预算用尽的目标不再自动推进，那时候催它理清单没有意义。
+      if (!outcome && status === 'active') {
+        lines.push(
+          '收尾前先把清单理清（做完的勾上、不做的删掉）：收尾之后清单不可改，未勾项会一直挂在面板上，' +
+            '用户会读成「任务结束了还没划掉」。'
+        );
+      }
+    }
   }
   const checkProgress = goalCheckProgress(goal);
   if (checkProgress.total) {

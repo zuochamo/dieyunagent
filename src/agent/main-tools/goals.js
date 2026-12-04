@@ -302,15 +302,41 @@ function createGoalsHandlers(shared) {
           };
         }
         if (finishTarget.kind === 'plan') plansStore.setOutcome(finishTarget.planId, outcome);
+        /**
+         * 清单是**计划**，验收是**事实**：收尾只核对声明的检查，所以必然会出现
+         * 「已完成 + 清单还有几条没勾」。那几条可能是「本来就没做 / 等用户确认」，
+         * 也可能是**做完忘了补勾**。
+         *
+         * 代码不替它勾（勾选是模型自述，替它写就是伪造），但要在收尾这一刻把这件事摆到它面前：
+         * 2026-12-02 现场，面板「已完成」旁边挂着 3 条未勾的清单项，用户以为面板没更新。
+         *
+         * `plan.goal` 可能整个不存在（非目标型计划 / 老计划记录）：与 `goalChecks(plan)` 同一口径取，
+         * 不直接 `plan.goal.todos` —— 那会让一次收尾在本不该出错的地方抛 TypeError。
+         */
+        const todoList =
+          outcome === 'complete' && finishTarget.plan && finishTarget.plan.goal
+            ? finishTarget.plan.goal.todos
+            : null;
+        const undoneTodos = (Array.isArray(todoList) ? todoList : [])
+          .filter((t) => t && t.done !== true)
+          .map((t) => String(t.text || ''))
+          .filter(Boolean);
+        const baseHint =
+          outcome === 'complete'
+            ? '已按完成收尾：本轮结束后不再续跑。把结论、证据出处与遗留项写给用户。'
+            : '已记为阻塞：本轮结束后不再续跑。把确切卡点与需要人做什么写给用户。';
+        const undoneHint = undoneTodos.length
+          ? `\n清单里还有 ${undoneTodos.length} 条没勾：${undoneTodos.slice(0, 12).join('、')}。` +
+            '目标已收尾，清单就此定格（收尾后 goal_update 不再接受）——' +
+            '结论里必须逐个说明这几项：是没做，还是做完了忘了勾。别让面板挂着未勾项却只写「已完成」。'
+          : '';
         return {
           ok: true,
           accepted: true,
           outcome,
           facts: verdict.facts,
-          hint:
-            outcome === 'complete'
-              ? '已按完成收尾：本轮结束后不再续跑。把结论、证据出处与遗留项写给用户。'
-              : '已记为阻塞：本轮结束后不再续跑。把确切卡点与需要人做什么写给用户。'
+          ...(undoneTodos.length ? { undoneTodos } : {}),
+          hint: baseHint + undoneHint
         };
     }
   };

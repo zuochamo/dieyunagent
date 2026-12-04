@@ -3176,6 +3176,16 @@ audio.answer-media-el {
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+/* 读不出来 / 未内联的图：留一句实话，不留空框（见 renderer-answer-figures.js#markAnswerFigureUnreadable） */
+.answer-figure-unreadable {
+  border-style: dashed;
+  background: transparent;
+}
+.answer-figure-unreadable .answer-figure-cap {
+  border-top: 0;
+  padding: 0.35em 0.6em;
+  color: var(--text-dim);
+}
 /* 正文内的图与段落同流；「本轮图」是正文下方横向排的一条 */
 .msg-md-figure {
   display: inline-block;

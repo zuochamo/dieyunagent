@@ -737,28 +737,29 @@ function base64ToUint8Array(b64) {
   return out;
 }
 
+/**
+ * 读文件字节（图片 / Office / PDF 预览的唯一读入口）。
+ *
+ * **先走 `fs.read_file`**：命名空间的权威在 Gateway 的 `resolveFsTarget` —— 会话工作空间
+ * （本机 / SSH 远端）、`local:` 本机路径、`.dieyun/tool-output` 宿主副本，只有它认全。
+ * `artifact.read_file` 只认得「宿主副本 + 远端 + 本机白名单」三种，**不认 `local:`**：
+ * SSH 会话里模型读过的本机截图（`local:C:\…`）走它必失败，回答里的图就此消失
+ * （2026-12-01 报障：SSH 会话里回答不出图）。保留它只作 handler 缺失时的兜底。
+ */
 async function readArtifactFileBase64(filePath, maxBytes) {
   const readPath = resolveArtifactReadPath(filePath);
+  const params = () =>
+    artifactRpcParams({
+      filePath: readPath,
+      encoding: 'base64',
+      maxBytes: maxBytes || OFFICE_ARTIFACT_READ_MAX_BYTES
+    });
   try {
-    return await gatewayCall(
-      'artifact.read_file',
-      await artifactRpcParams({
-        filePath: readPath,
-        encoding: 'base64',
-        maxBytes: maxBytes || OFFICE_ARTIFACT_READ_MAX_BYTES
-      })
-    );
+    return await gatewayCall('fs.read_file', await params());
   } catch (err) {
     const msg = String((err && err.message) || err || '');
     if (/No handler|handler registered|未知 RPC|unknown/i.test(msg)) {
-      return gatewayCall(
-        'fs.read_file',
-        await artifactRpcParams({
-          filePath: readPath,
-          encoding: 'base64',
-          maxBytes: maxBytes || OFFICE_ARTIFACT_READ_MAX_BYTES
-        })
-      );
+      return gatewayCall('artifact.read_file', await params());
     }
     throw err;
   }

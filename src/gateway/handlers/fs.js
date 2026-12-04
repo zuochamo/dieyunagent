@@ -307,45 +307,72 @@ function createFsHandlers(d) {
     return null;
   }
 
-  const handlers = {
-    'fs.read_file': async ({ filePath, encoding, offset, maxBytes, sessionId }) => {
-      if (!perms.hostControl || !perms.fsRead) {
-        const e = new Error('文件读取未授权');
-        e.code = 'FS_READ_DISABLED';
-        throw e;
+  /**
+   * 「读不到」有两种，界面与调用方必须能分开：
+   *   1. 通道 / 权限（SSH 没连上、路径不在允许根）—— 会自愈，或者要人去改配置；
+   *   2. **这条路径确实不存在**（被删 / 拼错）—— 终态，说「文件已不在」就完了。
+   *
+   * 以前两种情况都只有一句 message，渲染层只能一律写「图片读不出来」：
+   * 2026-12-02 实测，模型在同一个回合里 `rm` 掉了自己刚读过的那几张截图，
+   * 回答下面三个缩略框全写「读不出来」，用户以为软件坏了。
+   * 判据只用既有唯一来源 `path-policy.isPathMissingError`（本机 `ENOENT` / SFTP `2`·`11` / 远端 RPC ENOENT）。
+   */
+  function annotateMissingPathError(err) {
+    if (!isPathMissingError(err)) return err;
+    if (err && typeof err === 'object' && err.code === 'FILE_NOT_FOUND') return err;
+    const e = err instanceof Error ? err : new Error(String(err == null ? '读取失败' : err));
+    e.code = 'FILE_NOT_FOUND';
+    return e;
+  }
+
+  /** 'fs.read_file' 的实现；handler 只负责把「确实不存在」标成稳定错误码 */
+  async function readFileForCall({ filePath, encoding, offset, maxBytes, sessionId }) {
+    if (!perms.hostControl || !perms.fsRead) {
+      const e = new Error('文件读取未授权');
+      e.code = 'FS_READ_DISABLED';
+      throw e;
+    }
+    const sidecar = resolveHostSidecarLocalPath(filePath, sidecarReadOpts());
+    if (sidecar) return readSidecarFileAt(sidecar, encoding, { offset, maxBytes });
+    const target = resolveFsTarget(filePath);
+    if (target.remote) {
+      try {
+        return await target.remote.readFile(target.path, encoding, { offset, maxBytes });
+      } catch (err) {
+        throw annotateLocalPathMiss(err, target.path);
       }
-      const sidecar = resolveHostSidecarLocalPath(filePath, sidecarReadOpts());
-      if (sidecar) return readSidecarFileAt(sidecar, encoding, { offset, maxBytes });
-      const target = resolveFsTarget(filePath);
-      if (target.remote) {
-        try {
-          return await target.remote.readFile(target.path, encoding, { offset, maxBytes });
-        } catch (err) {
-          throw annotateLocalPathMiss(err, target.path);
-        }
-      }
-      const resolved = normalizeFilePathInput(target.path, target.base);
-      const safe = assertAllowedPath(resolved, readRootsForCall());
-      // 技能使用账本：这条读的是 SKILL.md 就记一笔（只记事实，不记内容）。
-      // 记录点必须在「读成功」之后，且自己吞错 —— 账本是旁证，不许影响读取本身。
-      const noteSkillRead = () => {
-        void recordSkillRead({ userData: ctx.userDataPath, skillPath: safe, sessionId });
-      };
-      const rustRead = await invokeRustCore('fs.read_file', {
-        filePath: safe,
-        encoding,
-        offset,
-        maxBytes
-      });
-      if (rustRead) {
-        noteSkillRead();
-        return rustRead;
-      }
-      // 传已解析的绝对路径：readAllowedTextFile 内部还会按 `cwdForCall()` 再解析一次，
-      // 而 SSH 会话里那是**远端**路径 —— 把 `local:…` 原样递进去会被拼成另一台机器上的位置。
-      const textRead = await readAllowedTextFile(safe, encoding, { offset, maxBytes });
+    }
+    const resolved = normalizeFilePathInput(target.path, target.base);
+    const safe = assertAllowedPath(resolved, readRootsForCall());
+    // 技能使用账本：这条读的是 SKILL.md 就记一笔（只记事实，不记内容）。
+    // 记录点必须在「读成功」之后，且自己吞错 —— 账本是旁证，不许影响读取本身。
+    const noteSkillRead = () => {
+      void recordSkillRead({ userData: ctx.userDataPath, skillPath: safe, sessionId });
+    };
+    const rustRead = await invokeRustCore('fs.read_file', {
+      filePath: safe,
+      encoding,
+      offset,
+      maxBytes
+    });
+    if (rustRead) {
       noteSkillRead();
-      return textRead;
+      return rustRead;
+    }
+    // 传已解析的绝对路径：readAllowedTextFile 内部还会按 `cwdForCall()` 再解析一次，
+    // 而 SSH 会话里那是**远端**路径 —— 把 `local:…` 原样递进去会被拼成另一台机器上的位置。
+    const textRead = await readAllowedTextFile(safe, encoding, { offset, maxBytes });
+    noteSkillRead();
+    return textRead;
+  }
+
+  const handlers = {
+    'fs.read_file': async (params) => {
+      try {
+        return await readFileForCall(params || {});
+      } catch (err) {
+        throw annotateMissingPathError(err);
+      }
     },
 
     'fs.read_symbol': async ({ filePath, name, line, maxLines }) => {

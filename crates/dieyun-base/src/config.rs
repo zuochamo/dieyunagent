@@ -190,6 +190,29 @@ pub fn normalize_path(path: &Path) -> anyhow::Result<PathBuf> {
     std::fs::canonicalize(&abs).map_err(|e| anyhow::anyhow!("无法解析路径 {}: {e}", abs.display()))
 }
 
+/// Windows 扩展长度前缀（`\\?\C:\…` / `\\?\UNC\srv\share\…`）→ 普通形式。
+///
+/// `std::fs::canonicalize` 在 Windows 上返回的就是带前缀的形式。它是**同一台机器上的同一条
+/// 路径**，但出了 Rust 就成了另一条字符串：Node 的白名单比较、模型手里的路径参数、渲染层
+/// 「这是本机文件还是远端文件」的判定，全都会按字面比 —— 2026-12-01 实测：SSH 会话里一张
+/// 本机截图因为这种前缀被判成远端路径，被发到 Linux 主机上找，回答区一片空白。
+pub fn strip_win_extended_prefix(s: &str) -> String {
+    // 注意：Rust 的 raw string 不能以反斜杠结尾，这里只能写转义形式
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        return format!("\\\\{rest}");
+    }
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        return rest.to_string();
+    }
+    s.to_string()
+}
+
+/// 对外（RPC 返回值 / 模型可见参数）吐路径的唯一形式：去掉扩展长度前缀。
+/// 内部比较（白名单、祖先判定）仍用 `normalize_path` 的 canonical 形式。
+pub fn display_path(path: &Path) -> String {
+    strip_win_extended_prefix(&path.to_string_lossy())
+}
+
 pub fn path_within_root(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
@@ -225,4 +248,37 @@ pub fn normalize_read_params(offset: Option<u64>, max_bytes: Option<u64>) -> (u6
     }
     max = max.min(absolute_read_max_bytes()).max(1);
     (offset, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 扩展长度前缀必须被剥掉：否则同一个文件在 Node 侧就成了另一条路径
+    /// （SSH 会话里本机截图被判成远端路径 → 远端 ENOENT → 回答区空白，2026-12-01 实测）。
+    #[test]
+    fn strips_windows_extended_length_prefix() {
+        assert_eq!(
+            strip_win_extended_prefix(r"\\?\C:\Users\me\tool-output\vision\17\a.png"),
+            r"C:\Users\me\tool-output\vision\17\a.png"
+        );
+        // UNC：`\\?\UNC\srv\share\x` → `\\srv\share\x`（不是 `srv\share\x`）
+        assert_eq!(
+            strip_win_extended_prefix(r"\\?\UNC\nas\share\x.png"),
+            r"\\nas\share\x.png"
+        );
+        // 普通形式原样返回（幂等）
+        assert_eq!(
+            strip_win_extended_prefix(r"C:\Users\me\a.png"),
+            r"C:\Users\me\a.png"
+        );
+        assert_eq!(strip_win_extended_prefix("/home/me/a.png"), "/home/me/a.png");
+        assert_eq!(strip_win_extended_prefix(""), "");
+    }
+
+    #[test]
+    fn display_path_never_leaks_extended_prefix() {
+        let p = Path::new(r"\\?\C:\ws\shot.png");
+        assert_eq!(display_path(p), r"C:\ws\shot.png");
+    }
 }

@@ -480,6 +480,11 @@ const CARD_TOOL_KEYS = [
   'summary',
   'diff',
   'error',
+  // 界面可渲染的图片凭证（Main 侧 record-browser-screenshot / absorb-mcp-vision 写入）：
+  // 它替换的不是 result 里的字段，而是「有一张图能在界面上显示」这件事本身 ——
+  // 丢了它，computer / browser_observe / MCP 的截图在回答下方一条都不出现
+  // （渲染侧只认这个键，见 renderer-answer-figures.js#traceToolMediaPaths）。
+  'imagePaths',
   // 时间戳：轨迹图（`src/agent/trace-graph.js`）要画「这次工具占用多长」，缺了就只能退化
   'startedAt',
   'endedAt',

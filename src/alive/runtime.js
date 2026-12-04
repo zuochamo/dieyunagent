@@ -340,11 +340,25 @@ function createAliveRuntime(opts) {
       });
       wakeText = String((turn && turn.content) || '');
     } catch (err) {
-      pushEvent({
-        kind: 'WAKE_ERROR',
-        message: String((err && err.message) || err).slice(0, 300)
-      });
-      log(`[alive] 唤醒轮失败：${(err && err.message) || err}`);
+      /**
+       * **中止不是失败**：这一轮是我们自己叫停的（关总开关 / 「重新开始」/ 应用退出时的 `stop()`），
+       * 用停表代次令牌判（与 finally 里那处是同一个语义，不另立标志）。
+       *
+       * 为什么必须分开（2026-12-02 07:42 实测）：应用退出会先停 `dieyun-core` 再中止在跑的这一轮，
+       * 于是中止留痕（写「任务已中止」那条）落不进账本、抛回一句 `dieyun-core 未就绪`；
+       * 记成 WAKE_ERROR 后，抽屉里出现「醒来失败 · dieyun-core 未就绪」——
+       * 那只是"应用在关"，却看起来像生命感坏了。
+       */
+      if (gen !== generation) {
+        pushEvent({ kind: 'WAKE_SKIPPED', reason: 'aborted' });
+        log(`[alive] 唤醒轮已中止（停表 / 应用退出），这一轮不记失败：${(err && err.message) || err}`);
+      } else {
+        pushEvent({
+          kind: 'WAKE_ERROR',
+          message: String((err && err.message) || err).slice(0, 300)
+        });
+        log(`[alive] 唤醒轮失败：${(err && err.message) || err}`);
+      }
     } finally {
       if (typeof d.onThinking === 'function') {
         try {

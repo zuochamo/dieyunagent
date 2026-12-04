@@ -368,13 +368,22 @@ async function runMainTurn(ctx) {
   }
 
   if (aborted) {
-    // 中止（超时/用户中断）也要留痕：否则会话里这一轮像没发生过
+    // 中止（超时/用户中断）也要留痕：否则会话里这一轮像没发生过。
+    //
+    // 但**留痕不能反过来决定这一轮的结局**：应用退出时 core 先被停掉、再中止这一轮，
+    // 这次写盘必抛（`dieyun-core 未就绪`），一抛就把「中止」改写成了「失败」
+    // （2026-12-02 07:42 实测：后台心跳轮被退出掐断，生命感抽屉记成「醒来失败」）。
+    // 与下面 trace 落库同一口径：旁路写失败只该少一行字。
     const note = String(ctx.abortedNote || '（任务已中止）');
-    await gateway.invokeRpc('memory.message_append', {
-      sessionId,
-      role: 'assistant',
-      content: packMessageMeta(note, { trigger: ctx.triggerMeta || null }, { role: 'assistant' })
-    });
+    try {
+      await gateway.invokeRpc('memory.message_append', {
+        sessionId,
+        role: 'assistant',
+        content: packMessageMeta(note, { trigger: ctx.triggerMeta || null }, { role: 'assistant' })
+      });
+    } catch (err) {
+      console.warn(`[turn] 中止留痕落库失败（这一轮仍按中止收尾）：${(err && err.message) || err}`);
+    }
     return { sessionId, content: note, trace: [], runId: null, readiness: null, aborted: true };
   }
 
