@@ -6,6 +6,7 @@ const { createCoreBridge } = require('../src/core-bridge');
 const { resolveDieyunCoreBinary } = require('../src/core-bridge-path');
 const { runRustAgentLoop } = require('../src/agent/rust-loop-runner');
 const { loadModelSettings } = require('../src/model-settings');
+const { skipOrFail } = require('./lib/test-skip.cjs');
 
 async function main() {
   const settings = loadModelSettings(process.env.DIEYUN_USER_DATA || require('os').tmpdir());
@@ -13,11 +14,12 @@ async function main() {
   const apiKey = process.env.DIEYUN_TEST_LLM_API_KEY || settings.apiKey;
   const model = process.env.DIEYUN_TEST_LLM_MODEL || settings.textModel;
   if (!baseUrl || !model) {
-    console.log(
-      'SKIP: LLM baseUrl/model 未配置；设置 DIEYUN_TEST_LLM_BASE_URL / DIEYUN_TEST_LLM_API_KEY / DIEYUN_TEST_LLM_MODEL，' +
-        '或将 DIEYUN_USER_DATA 指向含 model-settings.json 的目录后可运行完整 smoke。'
+    // 不静默通过：这条是 agent loop 唯一的端到端冒烟，跳过 = 一轮都没验过。
+    skipOrFail(
+      'LLM baseUrl/model 未配置，agent loop 端到端冒烟无法运行',
+      '设 DIEYUN_TEST_LLM_BASE_URL / DIEYUN_TEST_LLM_API_KEY / DIEYUN_TEST_LLM_MODEL，' +
+        '或把 DIEYUN_USER_DATA 指向含 model-settings.json 的目录'
     );
-    return;
   }
   const bridge = createCoreBridge({ binaryPath: resolveDieyunCoreBinary() });
   await bridge.start();

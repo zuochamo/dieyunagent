@@ -38,6 +38,13 @@ const { applyTurnEndSynthesis } = require('./agent-synthesis');
 const { replyHasToolCallMarkup } = require('./agent-round-text');
 const { buildLlmHeadersFromConfig, resolveLlmEndpoint } = require('./llm-request');
 const { getChannelPolicy } = require('./llm-channel');
+// 思考档位（reasoning_effort）的唯一来源：档位枚举与上行拼写只在 `thinking-effort.js` 一份。
+const {
+  thinkingEffortValue,
+  normalizeThinkingLevel,
+  thinkingSupportFromSettings,
+  isThinkingSupported
+} = require('./thinking-effort');
 // 思考占位补全的单一来源（Renderer 经 agent-bundle 消费同一份）。
 const { backfillReasoningContent } = require('./reasoning-backfill');
 
@@ -109,7 +116,7 @@ function applyLlmMessageCharCap(body, userData, tierId) {
  * 这里 `p.maxToolCalls` 立刻 TS2339（`npm run check:js` 红），不会静默变成 undefined。
  *
  * @param {Partial<import('../../types/core-contracts').StartParams>} p
- * @returns {{ model: unknown, messages: unknown, tools: unknown, maxToolCalls: unknown, maxRounds: unknown, tokenBudget: unknown, triggerRatio: unknown, runId: unknown }}
+ * @returns {{ model: unknown, messages: unknown, tools: unknown, maxToolCalls: unknown, maxRounds: unknown, tokenBudget: unknown, triggerRatio: unknown, runId: unknown, reasoningEffort: unknown }}
  */
 function readLoopStartFields(p) {
   return {
@@ -120,7 +127,9 @@ function readLoopStartFields(p) {
     maxRounds: p.maxRounds,
     tokenBudget: p.tokenBudget,
     triggerRatio: p.triggerRatio,
-    runId: p.runId
+    runId: p.runId,
+    // 思考档位只做搬运：归一在 `thinking-effort.js`，落请求体在 core 的出站投影。
+    reasoningEffort: p.reasoningEffort
   };
 }
 
@@ -395,6 +404,8 @@ function createRunStallWatchdog(opts = {}) {
  * @param {CoreBridgeLike} opts.coreBridge
  * @param {{ baseUrl?: string, apiKey?: string, headers?: object, authMode?: string, sessionId?: string, model?: string }} [opts.llm]
  * @param {object} opts.startParams `agent.run.start` 的业务入参（model / messages / tools / …）
+ * @param {string} [opts.modelRoute] 本次实际使用的模型路由（`builtin:<supplierId>:<modelId>` / `custom:<id>`）：
+ *   思考档位声明按它查，同名模型才不会互相串（缺省回落按模型名查）。
  * @param {(phase: string, data: object) => void} [opts.onPhase]
  * @param {{ aborted?: boolean }} [opts.signal]
  * @param {(name: string, args: object) => Promise<object>} [opts.delegateTool]
@@ -464,6 +475,34 @@ async function runRustAgentLoop(opts) {
   const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
   /**
+   * run 生命周期日志（**每条 run 一对 start / end**，唯一出口就在本函数）。
+   *
+   * 为什么要在这里而不是各个调用方：run 由 chat / 子 Agent / planner worker / headless /
+   * 频道共用这一份循环；只有都从这一处进出，`findstr run.end` 才能回答「这条 run 结束了没、
+   * 为什么结束、跑了几轮」（2026-12-07 问题单：日志里只有 `agent.run.start`，没有任何结束
+   * 记录，用户与研发都判断不了「还在跑」还是「已死」，直接导致焦虑式重发 → 并发 run）。
+   *
+   * `reason` 取值：`completed` / `round_limit` / `context_overflow` / `aborted` /
+   * `superseded`（新消息顶掉了这条 run）/ `error`。被顶掉由 abort reason 的
+   * `code:'RUN_SUPERSEDED'` 标记（见 `run-cancel-registry.claimSessionRun`）。
+   */
+  const runStartedAt = Date.now();
+  const runSessionLabel = String(opts.sessionId || (llm && llm.sessionId) || '').trim() || '-';
+  const runSourceLabel = String(opts.runSource || SNAPSHOT_SOURCES.CHAT);
+  /** 本 run 执行过的工具调用总数（run.end 里报，用来对齐「跑了几轮 / 干了几件事」）。 */
+  let runToolCalls = 0;
+  /**
+   * 收尾原因：三个出口各写一次，finally 只负责落一行。
+   * 默认 `aborted`：只有真正走到正常收尾 / 分类异常时才改写 —— 中途被外部打断
+   * （signal 被 abort、宿主直接断开）时默认值就是事实。
+   */
+  let runEndReason = 'aborted';
+  const abortReasonCode = () => {
+    const reason = signal && signal.aborted ? /** @type {any} */ (signal).reason : null;
+    return String((reason && reason.code) || '');
+  };
+
+  /**
    * 请求快照写入器（每 run 一个，内部维护 system/tools 的 hash 游标做去重）。
    * session 归属：显式 `opts.sessionId` 优先，其次沿用 `llm.sessionId`（同样的会话标识
    * 已经用于 `x-opencode-session` 这类请求头，语义一致）。都没有就不写——匿名 run 无账可查。
@@ -527,6 +566,12 @@ async function runRustAgentLoop(opts) {
   const url = resolveChatUrl(llm.baseUrl);
   const headers = buildChatHeaders(llm, runId);
   const model = String(startParams.model || '');
+  // 思考档位只对「检测/声明过支持」的模型下发（声明在模型设置里，见 thinking-support）：
+  // 未检测 / 声明不支持 → 一个字段都不发，与改造前完全一致，也就不可能因此 400。
+  // **按路由查**：同名模型可能在不同供应商各有一份，只按名字查会把一份声明套到另一份上。
+  const thinkingSupported = isThinkingSupported(
+    thinkingSupportFromSettings(opts.settings, model, opts.modelRoute)
+  );
   // content 的通道身份：由能力表按模型声明一次，随每个 llm_delta / start 下发。
   const policy = getChannelPolicy(model);
   /** @type {import('../../types/core-contracts').ContentChannel} */
@@ -550,7 +595,14 @@ async function runRustAgentLoop(opts) {
     includeRaw: llmRawTapEnabled(),
     // 出站投影（`agent/outbound.rs`）据此决定要不要给 assistant 补 `reasoning_content`：
     // 能力表说这个模型必须回传，就必须回传（DeepSeek 思考 + tools 的硬校验）。
-    echoReasoning: !!(policy && policy.echoReasoning)
+    echoReasoning: !!(policy && policy.echoReasoning),
+    // 思考档位（`reasoning_effort`）：放在传输参数里，是因为 `agent.run.start` 与
+    // `agent.run.tools` **两条调用都要带**（后者不带 startParams，只带这一份）。
+    // 值在这里按档位枚举归一一次：'' = 不发该字段 = 上游默认（改造前行为）。
+    // 未经声明的模型无论界面传了什么，这里都压成 '' —— 单一闸门，不靠 UI 自觉。
+    reasoningEffort: thinkingSupported
+      ? thinkingEffortValue(normalizeThinkingLevel(startParams.reasoningEffort))
+      : ''
   });
 
   let phase = null;
@@ -691,6 +743,9 @@ async function runRustAgentLoop(opts) {
       : () => {};
 
   try {
+    runLog(
+      `[dieyun:agent] run.start run=${runId} session=${runSessionLabel} source=${runSourceLabel} model=${model || ''}`
+    );
     // 30s 采样：warn 只记一次；到 abort 阈值用既有的取消路径收尾。
     // 只在**主循环**里跑：`while` 的每个 await 都是它盯着的对象。
     stallTimer = setInterval(() => {
@@ -867,6 +922,7 @@ async function runRustAgentLoop(opts) {
 
       onPhase('delegate_start', { runId, delegates });
       runStall.note('delegate');
+      runToolCalls += delegates.length;
       // 工具段是唯一能长时间没有回音的地方（其余段都有超时）。先记「谁在跑」：
       // trace 只写**已完成**的工具，挂住的那个名字在库里看不见，RUN_STALL 又只报 stage=delegate。
       runLog(
@@ -884,6 +940,7 @@ async function runRustAgentLoop(opts) {
     }
     // 账本以宿主给的 runId 为准；若 core 没回（老版本），补上一份，下游按 runId 归因。
     onPhase('done', { ...phase, runId: phase.runId || runId });
+    runEndReason = phase && phase.hitRoundLimit ? 'round_limit' : 'completed';
 
     if (opts.turnEndSynthesis) {
       return applyTurnEndSynthesis({
@@ -901,10 +958,12 @@ async function runRustAgentLoop(opts) {
     return phase;
   } catch (err) {
     if (isCancelledRpcError(err)) {
+      runEndReason = abortReasonCode() === 'RUN_SUPERSEDED' ? 'superseded' : 'aborted';
       await abortSidecarRun(bridge, runId);
       throw createAbortError();
     }
     if (isContextOverflowError(err)) {
+      runEndReason = 'context_overflow';
       // 溢出 = 估算已不准：折叠现在在 core 内部（发请求之前），Node 没有第二次机会。
       return await stopForOverflow({ llmError: String(err.message || err) });
     }
@@ -928,6 +987,7 @@ async function runRustAgentLoop(opts) {
       },
       error: failure.message || String(failure)
     });
+    runEndReason = 'error';
     throw failure;
   } finally {
     activeLoops.delete(loopTicket);
@@ -935,6 +995,14 @@ async function runRustAgentLoop(opts) {
     unsubscribeEvents();
     detachRoundPrepare();
     if (browserVision) clearPendingVisionImages(runId);
+    // run 生命周期的**唯一**落点：日志里必须能对上「什么时候结束、为什么结束、跑了几轮」。
+    const supersededNote =
+      runEndReason === 'superseded' ? ` supersededBy=${String((/** @type {any} */ (signal).reason || {}).message || '')}` : '';
+    runLog(
+      `[dieyun:agent] run.end run=${runId} session=${runSessionLabel} source=${runSourceLabel}` +
+        ` reason=${runEndReason} rounds=${llmRound} tools=${runToolCalls}` +
+        ` durationMs=${Date.now() - runStartedAt}${supersededNote}`
+    );
   }
 }
 

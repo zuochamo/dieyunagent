@@ -164,12 +164,12 @@ export type GatewayOnlyRpcMethod =
   | 'lsp.query'
   | 'lsp.settings_get'
   | 'lsp.settings_set'
-  | 'memory.messages_clear'
   | 'memory.project_add'
   | 'memory.project_recall'
   | 'memory.project_scope'
   | 'memory.session_memories'
   | 'memory.session_memories_forget'
+  | 'model.detect_thinking'
   | 'model.probe'
   | 'permissions.get'
   | 'permissions.sandbox_state'
@@ -334,7 +334,6 @@ export type RpcLayerMap = {
   'memory.long_vector_status': 'both';
   'memory.message_append': 'both';
   'memory.messages_after': 'both';
-  'memory.messages_clear': 'gateway';
   'memory.messages_delete_turn': 'both';
   'memory.messages_older': 'both';
   'memory.messages_recent': 'both';
@@ -363,6 +362,7 @@ export type RpcLayerMap = {
   'memory.sessions_list': 'both';
   'memory.sessions_with_messages': 'both';
   'memory.touch_session': 'both';
+  'model.detect_thinking': 'gateway';
   'model.probe': 'gateway';
   'permissions.get': 'gateway';
   'permissions.sandbox_state': 'gateway';

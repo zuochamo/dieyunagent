@@ -305,6 +305,21 @@ function getCompactionTriggerRatio(s) {
 }
 var STORAGE_KEY = 'diecloud.model.settings.v1';
 
+/**
+ * 模型条目的「思考档位支持」声明（'supported' / 'unsupported'，空 = 未检测）。
+ *
+ * 归一化优先委托 `src/agent/thinking-effort.js`（经 agent-bundle 的 `window.ThinkingEffort`）；
+ * bundle 没跟上时**原样保留**，绝不静默丢弃 —— 「设置页保存一次就没了」是这里最难查的一类 bug
+ * （`headers` / `authMode` 就是这么丢过的）。读侧 `thinkingSupportFromSettings` 会再归一一次。
+ */
+function keepThinkingSupport(value) {
+  const api = typeof window !== 'undefined' ? window.ThinkingEffort : null;
+  if (api && typeof api.normalizeThinkingSupport === 'function') {
+    return api.normalizeThinkingSupport(value);
+  }
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function normalizeSupplierEntry(m, index) {
   const enabledModels =
     m?.enabledModels && typeof m.enabledModels === 'object' ? { ...m.enabledModels } : {};
@@ -322,6 +337,15 @@ function normalizeSupplierEntry(m, index) {
     const normalized = normalizeContextTierId(tierId, '');
     if (normalized) contextTierByModel[modelId] = normalized;
   }
+  const thinkingSupportByModelRaw =
+    m?.thinkingSupportByModel && typeof m.thinkingSupportByModel === 'object'
+      ? { ...m.thinkingSupportByModel }
+      : {};
+  const thinkingSupportByModel = {};
+  for (const [modelId, value] of Object.entries(thinkingSupportByModelRaw)) {
+    const normalized = keepThinkingSupport(value);
+    if (normalized) thinkingSupportByModel[modelId] = normalized;
+  }
   const entry = {
     id: String(m?.id || `supplier-${Date.now()}-${index}`),
     name: String(m?.name || '').trim(),
@@ -330,7 +354,8 @@ function normalizeSupplierEntry(m, index) {
     contextTier: normalizeContextTierId(m?.contextTier, 'default'),
     enabledModels,
     modelModalities,
-    contextTierByModel
+    contextTierByModel,
+    thinkingSupportByModel
   };
   // 请求修饰字段（交给 llm-request 装配进出站请求）必须原样保留。
   // 本函数是「重建对象、只列已知字段」，漏写一个键就会表现为
@@ -456,6 +481,9 @@ function normalizeSettings(raw) {
     if (m && m.userAgent) entry.userAgent = String(m.userAgent).trim();
     // 语音合成模型的音色（只有 tts 有意义；留空表示用服务端默认）
     if (m && entry.kind === 'tts' && String(m.voice || '').trim()) entry.voice = String(m.voice).trim();
+    // 思考档位支持（'supported' / 'unsupported'；空 = 未检测，不写空值）
+    const support = keepThinkingSupport(m && m.thinkingSupport);
+    if (support) entry.thinkingSupport = support;
     return entry;
   };
   s.customModels = Array.isArray(s.customModels)

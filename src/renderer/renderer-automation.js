@@ -1,4 +1,4 @@
-/* global window, document, $, escapeHtml, skillsCatalog, loadEnabledSkillIds, isSkillEnabled, currentSessionId, resetDialogMaximize, showTrayBalloon, toastPreviewText, gwState, refreshHistoryList, loadChatFromGateway, ensureLocalGatewayReady, invalidateSessionMessageCache, scrollChatToBottom, SKILLS_GRID_PAGE_SIZE, settings, getSupplierById, isSupplierModelEnabled, builtinModelsFromSavedSuppliers, ensureSelectMenu, sessionActiveRuns, updateSessionRunProgress, dispatchAgentRunEvent, finishSessionActiveRun, mapRustAgentTrace, registerActiveAgentBackendCancel, AGENT_RUN_EVENT_TYPES, normalizeAgentRunEvent, reconcileSessionLiveRunUi, syncComposerForActiveSession, saveAssistantTraceRecord, gatewayCall, historyWorkspaceKey, historyWorkspaceLabel */
+/* global window, document, $, escapeHtml, skillsCatalog, loadEnabledSkillIds, isSkillEnabled, currentSessionId, showTrayBalloon, toastPreviewText, gwState, refreshHistoryList, loadChatFromGateway, ensureLocalGatewayReady, invalidateSessionMessageCache, scrollChatToBottom, SKILLS_GRID_PAGE_SIZE, settings, getSupplierById, isSupplierModelEnabled, builtinModelsFromSavedSuppliers, ensureSelectMenu, sessionActiveRuns, updateSessionRunProgress, dispatchAgentRunEvent, finishSessionActiveRun, mapRustAgentTrace, registerActiveAgentBackendCancel, AGENT_RUN_EVENT_TYPES, normalizeAgentRunEvent, reconcileSessionLiveRunUi, syncComposerForActiveSession, saveAssistantTraceRecord, gatewayCall, historyWorkspaceKey, historyWorkspaceLabel, setSettingsLayerCloser */
 'use strict';
 
 function getAutomationApi() {
@@ -960,8 +960,7 @@ function readAutomationModelPick() {
 }
 
 function openAutomationEditor(taskId) {
-  const overlay = $('automation-editor-overlay');
-  if (!overlay) return;
+  if (!$('automation-editor-layer')) return;
   // 下拉是按需挂载的（容器常驻，实例懒建），保证本次打开一定有实例可读写
   ensureAutomationPeriodicUnitMenu();
   ensureAutomationWeekDayMenu();
@@ -1008,16 +1007,36 @@ function openAutomationEditor(taskId) {
       }
     });
   }
-  overlay.hidden = false;
+  setAutomationEditorLayer(true);
+}
+
+/**
+ * 「定时」页的两层：列表层 `automation-list-layer` 与新增/编辑层 `automation-editor-layer`，
+ * 一次只放一层出来。编辑层打开时在设置标题栏登记返回箭头（`setSettingsLayerCloser`），
+ * 与模型三页同一套交互。
+ *
+ * @param {boolean} editing true = 显示编辑层，false = 回到列表层
+ */
+function setAutomationEditorLayer(editing) {
+  const listLayer = $('automation-list-layer');
+  const editorLayer = $('automation-editor-layer');
+  if (listLayer) listLayer.hidden = !!editing;
+  if (editorLayer) editorLayer.hidden = !editing;
+  if (typeof setSettingsLayerCloser === 'function') {
+    setSettingsLayerCloser(editing ? closeAutomationEditor : null);
+  }
+  if (editing) {
+    // 滚动发生在「定时」页那一层（表单自己没有滚动区），换层就回到页顶
+    const page = $('automation-editor-layer')?.closest('.skills-page');
+    if (page) page.scrollTop = 0;
+  }
 }
 
 function closeAutomationEditor() {
-  const overlay = $('automation-editor-overlay');
-  if (overlay) overlay.hidden = true;
+  setAutomationEditorLayer(false);
   if (automationModelMenu) automationModelMenu.close();
   if (automationSkillMenu) automationSkillMenu.close();
   if (automationWorkspaceMenu) automationWorkspaceMenu.close();
-  resetDialogMaximize('automation-editor-overlay', 'automation-editor-max');
 }
 
 function collectAutomationForm() {
@@ -1422,7 +1441,6 @@ function switchAutomationScheduleTab(type) {
 
 function initAutomationUI() {
   $('automation-add')?.addEventListener('click', () => openAutomationEditor(null));
-  $('automation-editor-cancel')?.addEventListener('click', closeAutomationEditor);
   $('automation-editor-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {

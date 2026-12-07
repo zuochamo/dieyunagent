@@ -8,6 +8,27 @@ use dieyun_base::error::CoreError;
 
 // 压缩归档与历史检索：上下文折叠摘要的落库 / 回读，以及跨会话正文与折叠片的检索。
 
+/// 归档行的**来源**（不是格式）：`turn_delete` = 用户撤回/删除的那一轮原文，
+/// `fold` = 被折叠掉的历史输出。
+///
+/// 标记只在 `summary_json.kind` 里（撤回留档刻意不写摘要文本，见
+/// `archive_messages_before_delete`）；折叠行根本不带 JSON 摘要（`summary` 是字符串），
+/// 所以「没有 kind」就是 `fold`。
+fn archive_kind_of(summary_json: Option<&str>) -> &'static str {
+    let Some(raw) = summary_json else {
+        return "fold";
+    };
+    let parsed: Option<Value> = serde_json::from_str(raw).ok();
+    match parsed.and_then(|v| {
+        v.get("kind")
+            .and_then(|k| k.as_str())
+            .map(str::to_string)
+    }) {
+        Some(kind) if kind == "turn_delete" => "turn_delete",
+        _ => "fold",
+    }
+}
+
 impl MemoryStore {
     pub fn save_compaction_archive(
         &self,
@@ -56,6 +77,12 @@ impl MemoryStore {
         })
     }
 
+    /// 本会话最近的**压缩摘要**（唯一读出口：`system-prompt-prep` 与 turn-ride 的
+    /// 「上一轮压缩背景」块）。
+    ///
+    /// `summary_text` 为空的行不算摘要：撤回留档（`summary.kind = turn_delete`）落在同一张表、
+    /// 但没有摘要文本 —— 让它进来会把「撤回过一轮」误当成「压缩过」，并把真正最新的一次折叠
+    /// 挤掉（调用方固定 `limit: 1`）。
     pub fn recent_compaction_archives(
         &self,
         session_id: &str,
@@ -66,7 +93,9 @@ impl MemoryStore {
                 "SELECT id, session_id, workspace_path, tokens_before, tokens_after, summary_text,
                         CASE WHEN folded_text IS NOT NULL AND length(folded_text) > 0 THEN 1 ELSE 0 END,
                         created_at
-                 FROM compaction_archives WHERE session_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+                 FROM compaction_archives
+                 WHERE session_id = ?1 AND summary_text IS NOT NULL AND length(summary_text) > 0
+                 ORDER BY created_at DESC, id DESC LIMIT ?2",
             )?;
             let rows = stmt
                 .query_map(params![session_id, limit], |row| {
@@ -227,10 +256,10 @@ impl MemoryStore {
 
         let rows = self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, session_id, workspace_path, folded_text, created_at
+                "SELECT id, session_id, workspace_path, folded_text, created_at, summary_json
                  FROM compaction_archives
                  WHERE folded_text IS NOT NULL AND length(folded_text) > 0
-                 ORDER BY created_at DESC
+                 ORDER BY created_at DESC, id DESC
                  LIMIT ?1",
             )?;
             let rows = stmt
@@ -241,6 +270,7 @@ impl MemoryStore {
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, i64>(4)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -248,7 +278,7 @@ impl MemoryStore {
         })?;
 
         let mut results = Vec::new();
-        for (id, sid, ws, folded, created_at) in rows {
+        for (id, sid, ws, folded, created_at, summary_json) in rows {
             if let Some(want) = &want_sid {
                 if sid.as_deref() != Some(want.as_str()) {
                     continue;
@@ -269,6 +299,10 @@ impl MemoryStore {
                 "id": id,
                 "sessionId": sid,
                 "workspacePath": ws,
+                // `kind` 是**来源**，不是格式：`turn_delete` = 用户撤回/删除的那一轮原文，
+                // 其余（无标记）= 被压缩摘要吞掉的旧输出。两者都躺在 `folded_text` 里，
+                // 混成一个 `folded` 会让模型把「用户已经收回的话」当成压缩历史引用。
+                "kind": archive_kind_of(summary_json.as_deref()),
                 "snippet": if needle.is_empty() {
                     String::new()
                 } else {

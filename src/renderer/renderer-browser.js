@@ -103,11 +103,10 @@ function clampBrowserPanelWidthToChatMin() {
  * （它不该让浏览器画面消失）。
  */
 var BLOCKING_OVERLAY_SELECTOR = [
-  '.settings-overlay', // 设置 / 帮助 / 连接 / 端信任 / 定时编辑 / 文本输入
+  '.settings-overlay', // 设置 / 帮助 / 连接 / 端信任 / 定时编辑 / 文本输入（模型 / 向量 / 供应商编辑都在设置页内）
   '.worktree-apply-overlay', // Worktree 变更应用 / AGENTS.md 预览
   '.skill-detail-overlay', // 技能详情 / 新建 / MCP 添加
-  '.execute-overlay', // 定时任务
-  '.defined-model-editor-overlay' // 模型编辑器
+  '.execute-overlay' // 定时任务
 ].join(',');
 
 function isBlockingOverlayOpen() {

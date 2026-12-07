@@ -34,11 +34,16 @@
 ```
 agent.run.start { runId, model, messages, tools, maxRounds, maxToolCalls,
                   tokenBudget, triggerRatio, url, llm:{baseUrl,apiKey,headers,authMode},
-                  stream } → { phase:"need_tools", runId, delegates:[{id,name,arguments}] }
+                  stream, echoReasoning, reasoningEffort } → { phase:"need_tools", runId, delegates:[{id,name,arguments}] }
                             | { phase:"done", runId, content, trace, messages, hitRoundLimit }
 agent.run.tools { runId, results:[{id,result,error?}] } → 同上
 agent.run.cancel { runId }
 ```
+
+**`reasoningEffort` 是「思考档位的上行拼写」**（`none` / `low` / `medium` / `high`；空 = 不发该字段）：
+档位枚举与归一只在 `src/agent/thinking-effort.js`（Renderer 的输入区档位菜单与 Main 下发同一份），
+内核不认识档位语义，只由出站投影 `agent/outbound.rs` 把它并进请求体 —— **两条调用（start / tools）都要带**，
+所以它跟 `echoReasoning` 一样挂在 `rust-loop-runner` 的 `transport()` 上，而不是只放进 `startParams`。
 
 **`runId` 必须由宿主生成并传入**：core 在 `start` 内部就开始发 `agent.delta` 事件，而宿主要在**发请求之前**订阅并按 `runId` 过滤 —— 等 core 返回再拿 id 就晚了（第一轮的增量会丢）。这是设计里最容易踩的一脚。
 

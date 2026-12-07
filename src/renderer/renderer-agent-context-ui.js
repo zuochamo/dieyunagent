@@ -677,9 +677,11 @@ function resetActiveRunContextUiState(sessionId) {
 }
 
 /**
- * 压缩失败的原始原因是 Rust 侧分类码，展示前翻成人话。
- * 码的唯一来源是 `crates/dieyun-base/src/compaction/llm.rs`；这里只是展示层映射，
- * 未收录的新码会原样显示（便于发现新增分类），不会被吞掉。
+ * 压缩失败的原始原因是 Rust 侧给的分类码，展示前翻成人话。
+ *
+ * 现行折叠是 core 内的**确定性就地截短**（`compaction.fold`，无 LLM），只会给出
+ * `no_foldable` / `rpc_error` 这两种；下面那串 `LLM_*` 属于**已删除**的「LLM 摘要压缩」，
+ * 留着只为读得懂旧遥测文件里的历史行。未收录的新码会原样显示（便于发现新增分类），不会被吞掉。
  */
 const COMPACTION_REASON_LABELS = {
   LLM_UPSTREAM_TIMEOUT: '代理上游写超时',
@@ -695,7 +697,11 @@ const COMPACTION_REASON_LABELS = {
   LLM_TRANSPORT: '网络中断',
   LLM_CONFIG: '模型未配置',
   content_policy: '内容审核拒绝',
-  llm_error: 'LLM 调用失败'
+  llm_error: 'LLM 调用失败',
+  // 折叠已改为 core 内的确定性就地截短（`compaction.fold`，无 LLM）；
+  // 下面两条是现行实现会给的码：失败必须能看出「是没成」还是「没事可折」。
+  rpc_error: '折叠 RPC 失败（核心未就绪 / 版本不匹配）',
+  no_foldable: '没有可折的内容'
 };
 
 let compactionStatsLoading = false;
@@ -755,6 +761,10 @@ async function loadCompactionStats(opts) {
       attempted ? `${s.successRate ?? 0}% (${s.ok || 0}/${attempted})` : '—'
     );
     setStat('ctx-compaction-failed', String(s.failed || 0));
+    // 「触发过、但没有可折的内容」必须单独一列：它不进 failed（那不是故障），
+    // 但也不能消失 —— 否则「成功率 0%（0/3）/ 失败 0」在面板上互相矛盾，
+    // 用户看不出这 3 次是空转（`attempted = ok + failed + noop`）。
+    setStat('ctx-compaction-noop', String(s.noop || 0));
     setStat('ctx-compaction-saved', s.savedTokensAvg ? formatTokenCountFull(s.savedTokensAvg) : '—');
     setStat('ctx-compaction-elapsed', attempted ? `${s.elapsedMsAvg || 0} ms` : '—');
 

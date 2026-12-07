@@ -695,9 +695,38 @@ function createTurnUndoService(opts = {}) {
     return null;
   }
 
-  function canRollback(sessionId, turnId) {
+  /**
+   * 「这一轮现在能不能撤回」的**唯一判定** + 不能的理由码。
+   *
+   * 撤回只能按倒序做（一轮之后又改了东西，撤上一轮就是在覆盖新改动），所以判据只有一处：
+   * 这一轮必须是栈顶那条**已收尾**的记录。
+   *
+   * 理由码给界面说人话用（`renderer-undo-stack.js#prepareTurnForWithdraw` → 撤回失败提示）：
+   * - `no-record`：这一轮没有撤回记录（老会话 / 撤回被禁用）
+   * - `already-rolled-back`：已经撤过了
+   * - `not-latest`：该轮之后还有更新的一轮，只能先撤最后那一轮
+   * - `not-finalized`：这一轮还没收尾（正在跑）
+   *
+   * @returns {{ can: boolean, reason: '' | 'no-session' | 'no-record' | 'already-rolled-back' | 'not-latest' | 'not-finalized' }}
+   */
+  function describeCanRollback(sessionId, turnId) {
+    const st = sessionState(sessionId);
+    if (!st) return { can: false, reason: 'no-session' };
+    const id = String(turnId || '').trim();
+    if (!id) return { can: false, reason: 'no-record' };
+    const record = st.records.get(id);
+    if (!record) return { can: false, reason: 'no-record' };
+    if (record.rolledBack) return { can: false, reason: 'already-rolled-back' };
+    // 先判自己收尾没：没收尾的轮次根本不在栈上（`stack` 只在 finalize 时入栈），
+    // 若先读栈顶会把它误报成「之后还有更新的一轮」。
+    if (!record.finalized) return { can: false, reason: 'not-finalized' };
     const top = stackTop(sessionId);
-    return !!(top && top.turnId === String(turnId || '') && top.finalized);
+    if (!top || top.turnId !== id) return { can: false, reason: 'not-latest' };
+    return { can: true, reason: '' };
+  }
+
+  function canRollback(sessionId, turnId) {
+    return describeCanRollback(sessionId, turnId).can;
   }
 
   function clearSession(sessionId) {
@@ -775,6 +804,7 @@ function createTurnUndoService(opts = {}) {
     capturePlanApplyPaths,
     finalizeTurn,
     canRollback,
+    describeCanRollback,
     planRollback,
     planRollbackBatch,
     commitRollback,

@@ -97,6 +97,14 @@
 
 - `sync-updates-from-dist.mjs` 只同步 `yml/exe/blockmap/7z/apk`，**不发 deb 与 AppImage** —— 于是 `sync:updates` + `serve:updates` 这套本机联调对 Ubuntu 端根本跑不通（DebUpdater 只认 `latest-linux.yml` + 同名 deb 这一对）。补上 `.deb` / `.AppImage`，与 `publish-updates-to-y.bat`、`upload-updates-cos.mjs` 的产物清单对齐。
 
+### 2.14 【P1】发版链里没有服务器版（headless）这一步 —— apt 源停更 16 个版本，服务器以为「已是最新」
+
+- **现象**（2026-12-06 报障）：服务器 `apt-cache policy dieyun-headless` 候选 = 已安装 = **0.1.75**，一个月没动；网页「关于 → 检查更新」如实说「已是最新版本（0.1.75，按上次 apt update 的索引）」。三条链路各自都没错。
+- **根因一（服务器侧）**：`/etc/apt/sources.list.d/dieyun-headless.list` 是 `deb [trusted=yes] file:/run/media/dieyunx/dieyunserver/harness/dieyunagent/apt ./` —— 挂载盘上一个 2026-11-05 手工建的目录（只有 0.1.73 / 0.1.75），**不是**站点子路径 `http://192.168.31.62:3099/apt/dieyun/pool/`。`apt-daily` 一直在跑，但每次都读到同一份冻结索引（`/var/lib/apt/lists` 里 dieyun 那两个文件 mtime 停在 11-05，官方索引是 12-05 —— 内容没变 apt 显示 Hit，不重写）。附带风险：`/run/media/…` 是可移动盘，没挂上时该源直接报错。
+- **根因二（发布侧）**：站点的 `apt/dieyun/pool/` 最后更新是 **2026-11-08 13:39（0.1.76）**，之后 0.1.77 → 0.1.91 一个 headless 包都没有。`docs/DEVELOPMENT.md` / `docs/HEADLESS.md` 都写着「发版时顺带 `build:headless`」，但 `scripts/build-installer-ui.ps1` 六个步骤（版本 → NSIS → Ubuntu deb → APK → Y: → COS）里**从头到尾没有它**：headless 是另一条手动链，且 `build:headless` 只写本仓 `release/headless-apt/`，要上站点还得再手敲一次 `publish-headless-apt --out …`。没人记得，就停了一个月。
+- **修**：① `build-installer-ui.ps1` 加第 7 步：`build:headless` → `publish-headless-apt --out <Y:>\client-electron\updates-published\apt\dieyun` → `--verify` 同一目录；没有 Linux 构建机 / `-SkipHeadless` 时在发版日志与结尾摘要里**显式**打印「apt source NOT refreshed」，不再静默。② `scripts/check-repo-contracts.cjs` 增加发版链闸门：脚本里必须出现 `build:headless` / `publish-headless-apt.cjs` / `--out`（文档会漂，断言不会）。③ `docs/DEVELOPMENT.md` 删掉「不进 COS / Y:」的自相矛盾说法，`docs/HEADLESS.md` §8 / §8.1 补「源地址只有一个：站点子路径」与 `file:` 手工源的自查方式。
+- **未自动做（需要 root）**：改服务器源文件 + `apt update && apt install`。`dieyunx` 在 sudo 组但要密码，服务进程也没有 sudo —— 与「服务器版真装必须由管理员执行」的既有边界一致（`docs/HEADLESS.md` §8）。
+
 ### 2.13 【P3】文档漂移
 
 - `DESIGN.md` §11.2 / `ARCHITECTURE.md` §14 仍写「默认更新 URL 在 `main-entry.js`」——实际唯一来源是 `src/deploy-config.js` 的 `BUILTIN_DEFAULTS.updates`（`main-entry.js` 只做转发）。
@@ -133,6 +141,24 @@ npm run check:renderer              # 渲染层全局与死导出
 npm run check:js                    # scoped checkJs
 npm run check:contracts             # CODEMAP / npm scripts 与磁盘一致
 ```
+
+2026-12-06 补测（§2.14，服务器版 apt 源停更）：
+
+```bash
+npm run build:headless               # 远端（dieyunx@192.168.31.62 / cargo-zigbuild）编 Linux core →
+                                     #   dist/dieyun-headless_0.1.91_amd64.deb（52.2 MB）+ .tgz；
+                                     #   publish/verify 本仓 release/headless-apt/pool 均 OK（最新 0.1.91）
+node scripts/publish-headless-apt.cjs --out "Y:\client-electron\updates-published\apt\dieyun"
+                                     # 5 个包入索引（0.1.72/73/75/76/91），最新 0.1.91
+node scripts/publish-headless-apt.cjs --verify "Y:\client-electron\updates-published\apt\dieyun\pool"
+                                     # 校验通过（Size / SHA256 与磁盘一致）
+```
+
+站点侧已核对（`curl http://192.168.31.62:3099/apt/dieyun/pool/Packages` → 有 0.1.91，
+`Release` 的 Date 已是 12-06）。服务器侧用一个**不改 `/etc`、不需要 root** 的办法验完：
+把源指向站点，`apt-get update` / `apt-cache policy` 的 `Dir::State::lists`、`Dir::Cache` 全指到 `/tmp` ——
+候选从 0.1.75 变成 0.1.91，`LC_ALL=C apt-get -s install --only-upgrade dieyun-headless` 输出
+`Inst dieyun-headless [0.1.75] (0.1.91 headless:headless [amd64])`。真装仍要管理员执行（§2.14 末条）。
 
 真机部分（polkit 密码窗、NSIS 引导窗、AppImage 覆盖）本次没有环境，未复测；改到的两处运行时行为
 （异步 `runApt`、`launch.js` 的 spawn 判据）都是「失败时才生效」的分支，正常路径的调用序列未变。

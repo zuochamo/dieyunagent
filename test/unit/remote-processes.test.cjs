@@ -10,7 +10,9 @@ const {
   startRemoteDetached,
   listRemoteProcesses,
   readRemoteOutput,
+  waitRemoteProcess,
   killRemoteProcess,
+  takeSettledRemoteReports,
   resetRemoteHandlesForTest
 } = require('../../src/gateway/remote-processes');
 
@@ -49,20 +51,29 @@ describe('startRemoteDetached', () => {
     expect(res.id).toMatch(/^sshproc-\d+$/);
     expect(res.logPath.startsWith(`${LOG_DIR}/`)).toBe(true);
     expect(res.errLogPath).toContain('.err.log');
+    expect(res.statusPath).toContain('.status');
     const script = ssh.calls.exec[0].script;
     expect(script).toContain('command -v setsid');
     expect(script).toContain('setsid bash -c');
     expect(script).toContain('echo $!');
     expect(script).toContain(res.logPath);
+    // 退出码落在状态文件里：后台句柄没有 ssh exit-status，`host_exec waitMs` 靠它报 code
+    expect(script).toContain('echo $? > ');
+    expect(script).toContain(`${res.statusPath}`);
     expect(ssh.calls.exec[0].cwd).toBe('/srv/app');
   });
 
   it('命令里的单引号被安全转义（不会截断远端脚本）', async () => {
     const ssh = fakeSsh({ exec: () => ({ code: 0, stdout: '7\n' }) });
-    await startRemoteDetached({ ssh, command: `python3 -c 'print("a b")'` });
+    const res = await startRemoteDetached({ ssh, command: `python3 -c 'print("a b")'` });
     const script = ssh.calls.exec[0].script;
     // '\'' 是 POSIX 单引号转义：命令里的每个 ' 都变成 '\''，不会提前闭合外层引号
-    expect(script).toContain(`setsid bash -c 'python3 -c '\\''print("a b")'\\'''`);
+    expect(script).toContain(`python3 -c '\\''print("a b")'\\''`);
+    // 命令包在子 shell 里，退出码那一行紧跟其后 —— 命令自己 `exit 3` 时也跑得到
+    const inner = script.slice(script.indexOf("setsid bash -c '"));
+    expect(inner.indexOf('(\n')).toBeLessThan(inner.indexOf('print("a b")'));
+    expect(inner.indexOf('echo $? > ')).toBeGreaterThan(inner.indexOf('print("a b")'));
+    expect(inner.indexOf(`${res.statusPath}`)).toBeGreaterThan(inner.indexOf('echo $? > '));
   });
 });
 
@@ -132,6 +143,103 @@ describe('readRemoteOutput', () => {
     expect(res.ok).toBe(false);
     expect(res.errorCode).toBe('PROC_NOT_FOUND');
     expect(res.hint).toContain('host_proc');
+  });
+});
+
+describe('waitRemoteProcess（host_exec waitMs 的远端实现）', () => {
+  /** 一个「日志 + 退出码状态文件」都在的假远端；`exited` 决定进程什么时候结束。 */
+  function remoteWithLogs({ exited = 'atOnce', exitCode = '0', out = 'done\n' } = {}) {
+    const state = { alive: exited !== 'atOnce', waitCalls: 0 };
+    const ssh = fakeSsh({
+      exec: (script) => {
+        if (script.includes('command -v setsid')) return { code: 0, stdout: '4242\n' };
+        if (script.includes('end=$(( $(date +%s)')) {
+          state.waitCalls += 1;
+          if (exited === 'duringWait') state.alive = false;
+          return { code: 0, stdout: state.alive ? 'ALIVE' : 'DEAD' };
+        }
+        if (script.includes('kill -0')) return { code: 0, stdout: `4242:${state.alive ? 1 : 0}` };
+        return { code: 0, stdout: '' };
+      },
+      fileSize: (p) => {
+        if (p.endsWith('.out.log')) return Buffer.byteLength(out);
+        if (p.endsWith('.status')) return exitCode == null ? 0 : 2;
+        return 0;
+      },
+      fileText: (p) => {
+        if (p.endsWith('.out.log')) return out;
+        if (p.endsWith('.status')) return exitCode == null ? '' : `${exitCode}\n`;
+        return '';
+      }
+    });
+    ssh.state = state;
+    return ssh;
+  }
+
+  it('等待用一条 ssh exec 完成（不在本地按 250ms 轮询判活）', async () => {
+    const ssh = remoteWithLogs({ exited: 'duringWait' });
+    const started = await startRemoteDetached({ ssh, command: 'npm run build', sessionId: 's1' });
+    const res = await waitRemoteProcess({ ssh, id: started.id, sessionId: 's1', waitMs: 5000 });
+    expect(res.ok).toBe(true);
+    expect(res.alive).toBe(false);
+    expect(res.stdout).toContain('done');
+    expect(ssh.state.waitCalls).toBe(1);
+    // 判活只在进入等待前问一次
+    expect(ssh.calls.exec.filter((c) => c.script.includes('kill -0')).length).toBeLessThanOrEqual(2);
+  });
+
+  it('结束时报出真实退出码（后台句柄没有 ssh exit-status）', async () => {
+    const ssh = remoteWithLogs({ exited: 'atOnce', exitCode: '2' });
+    const started = await startRemoteDetached({ ssh, command: 'tsc --noEmit', sessionId: 's1' });
+    const res = await waitRemoteProcess({ ssh, id: started.id, sessionId: 's1', waitMs: 5000 });
+    expect(res.exitCode).toBe(2);
+  });
+
+  it('到点还在跑 → alive=true 且 exitCode 为 null（不猜「成功」）', async () => {
+    const ssh = remoteWithLogs({ exited: 'never' });
+    const started = await startRemoteDetached({ ssh, command: 'sleep 100', sessionId: 's1' });
+    const res = await waitRemoteProcess({ ssh, id: started.id, sessionId: 's1', waitMs: 1000 });
+    expect(res.alive).toBe(true);
+    expect(res.exitCode).toBeNull();
+  });
+
+  it('未登记的句柄给出可执行提示', async () => {
+    const ssh = fakeSsh();
+    const res = await waitRemoteProcess({ ssh, id: 'sshproc-404', waitMs: 100 });
+    expect(res.ok).toBe(false);
+    expect(res.errorCode).toBe('PROC_NOT_FOUND');
+  });
+
+  it('窗口内跑完：已经投递过，下一轮不再当「后台任务已结束」补报一次', async () => {
+    // 这条是 `readRemoteOutput` 早就有的口径（`rec.reportedAt`），`waitRemoteProcess` 漏了它：
+    // 于是 `host_exec {waitMs}` 在窗口内跑完时，本轮已经拿到 code + 输出，
+    // 下一轮系统提示里还会再插一条「某后台任务已结束」+ 同一份输出。
+    const ssh = remoteWithLogs({ exited: 'atOnce', exitCode: '0' });
+    const started = await startRemoteDetached({ ssh, command: 'npm run build', sessionId: 's1' });
+    const res = await waitRemoteProcess({ ssh, id: started.id, sessionId: 's1', waitMs: 5000 });
+    expect(res.alive).toBe(false);
+    expect(res.stdout).toContain('done');
+    const reports = await takeSettledRemoteReports({ ssh, sessionId: 's1' });
+    expect(reports.count).toBe(0);
+  });
+
+  it('日志读不到：明确标成「结果不可读」，不把空串当成「命令没输出」', async () => {
+    const base = remoteWithLogs({ exited: 'atOnce', exitCode: '2' });
+    const broken = {
+      ...base,
+      sftpStat: async () => {
+        throw new Error('sftp disabled');
+      },
+      sftpReadFile: async () => {
+        throw new Error('sftp disabled');
+      }
+    };
+    const started = await startRemoteDetached({ ssh: broken, command: 'tsc --noEmit', sessionId: 's1' });
+    const res = await waitRemoteProcess({ ssh: broken, id: started.id, sessionId: 's1', waitMs: 5000 });
+    expect(res.alive).toBe(false);
+    expect(res.outputUnreadable).toBe(true);
+    expect(res.stdout).toBe('');
+    expect(res.logPath).toContain(LOG_DIR);
   });
 });
 

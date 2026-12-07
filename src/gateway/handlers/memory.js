@@ -274,8 +274,11 @@ function createMemoryHandlers({ requireRustCore, ctx }) {
       });
     },
 
-    'memory.messages_clear': async ({ sessionId }) =>
-      requireRustCore('memory.messages_clear', { sessionId: String(sessionId) }),
+    // 这里曾有 `memory.messages_clear`：它转发到 Rust 的同名方法，而 Rust 侧早在
+    // A15（见 docs/RUST-CORE-REFACTOR-PLAN.md）就把这条**删整个会话**的臂并进了
+    // `memory.session_delete`，于是它变成了「调用必报 未知 RPC」的死路，
+    // 而名字看着像「清空消息、保留会话」—— 谁把它接到「清空对话」上，就是用户丢整个会话。
+    // 已删除；要清空消息请用 `memory.messages_delete_turn`，要删会话请用 `memory.session_delete`。
 
     'memory.long_add': async ({
       content,

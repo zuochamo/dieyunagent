@@ -102,7 +102,13 @@ impl MemoryStore {
                            AND m.content LIKE '【叠云meta】%\"trigger\"%'
                          ORDER BY m.id ASC LIMIT 1) AS trigger_src
                  FROM sessions s
-                 WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
+                 -- 「有正文」= 有消息 **或** 有折叠/撤回归档原文。
+                 -- 只写「有消息」时，消息被撤空（或只剩归档）的会话会从**两个**列表里一起消失，
+                 -- 而标题还在 —— 用户看到的就是「对话丢了」，也是那 43 条「有标题 0 条消息」
+                 -- 会话在侧栏查无此人的原因（2026-12-05 BUG-7）。归档行本身就是可读原文，
+                 -- 让它把会话留在列表里，用户才点得进去。
+                 WHERE (EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
+                        OR EXISTS (SELECT 1 FROM compaction_archives a WHERE a.session_id = s.id))
                    AND COALESCE(s.archived, 0) = ?1
                  ORDER BY s.updated_at DESC
                  LIMIT ?2",

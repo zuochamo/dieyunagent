@@ -11,7 +11,8 @@
  *
  * 驱动的是 `agent.run.start`（轮次控制已在 core 内），上游用本地假 SSE 端点。
  *
- * 用法：`node scripts/test-core-event-channel.cjs`；缺 core 二进制时跳过。
+ * 用法：`node scripts/test-core-event-channel.cjs`；缺 core 二进制时**失败**
+ * （见 `scripts/lib/test-skip.cjs`；确实要放过用 DIEYUN_TEST_ALLOW_SKIP=1）。
  */
 
 const http = require('http');
@@ -19,6 +20,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
+const { skipOrFail } = require('./lib/test-skip.cjs');
 
 function resolveCoreBinary() {
   const explicit = String(process.env.DIEYUN_CORE_BIN || '').trim();
@@ -57,8 +59,8 @@ function startFakeUpstream() {
 function main() {
   const bin = resolveCoreBinary();
   if (!bin) {
-    console.log('skip: 未找到 dieyun-core 二进制（先 cargo build -p dieyun-core）');
-    return Promise.resolve();
+    // 不静默通过：这条验的是 core→宿主事件通道，跳过一次都没验（同 lib/test-skip.cjs 口径）。
+    skipOrFail('未找到 dieyun-core 二进制，core→宿主事件通道无法验证', 'cargo build -p dieyun-core（或 npm run pack:dieyun-core）');
   }
   return startFakeUpstream().then(
     ({ server, port }) =>

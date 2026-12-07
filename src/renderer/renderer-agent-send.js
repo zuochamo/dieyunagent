@@ -436,26 +436,6 @@ async function resolveSendWorkspace(state) {
 }
 
 /**
- * 「这一轮要不要拆成多路并行」的判定卡（拆与不拆同形）。
- *
- * 单一来源：phase 名来自 `agent-round-text.PLANNER_ROUTE_PHASE`（Main 的 planner 侧写同一张卡时
- * 也用这个常量），所以「拆了」和「没拆」在思考区长得一样，用户不会以为是两件事。
- * `thought` 是一句结论 + 理由；`fullThought` 带判定模型的思考原文（2026-11-20 用户要求）。
- */
-function buildPlannerJudgeTraceEntry(route) {
-  const phase =
-    typeof AgentRoundText !== 'undefined' && AgentRoundText.PLANNER_ROUTE_PHASE
-      ? AgentRoundText.PLANNER_ROUTE_PHASE
-      : '调度 · 侧模型判定';
-  const verdict = route && route.use ? '拆成多路并行走 planner' : '不拆，按普通工具循环跑';
-  const reason = String((route && route.reason) || '').trim();
-  const thinking = String((route && route.thinking) || '').trim();
-  const thought = `${verdict}${reason ? `：${reason}` : ''}`;
-  const fullThought = thinking ? `${thought}\n\n【判定模型思考】\n${thinking}` : thought;
-  return { round: 0, phase, thought, fullThought, tools: [], planJudge: true };
-}
-
-/**
  * 本轮 trace 里模型有没有要求中途改道（调了 `fan_out`）。
  *
  * 判定单一来源在 `agent-round-text.findFanOutRequest`（只认结构化工具调用记录，不扫正文）；
@@ -488,28 +468,14 @@ async function executeSendPrepAndRun(state) {
   // 用目标原文（Main 传下来的同一份 objective），否则记忆/索引召回会对着空串乱猜。
   const recallQuery = String(state.recallQuery || fullText || '');
 
-  /**
-   * 多 Agent 并行执行（planner 管线）的入口开关：它只表示「允许」，不表示「强制」。
-   *
-   * 打开后要问一次侧模型（Main 的 `agent:planner-route` → `agent/planner-router.js`）：
-   * 这一句里有没有 ≥2 个彼此独立、都要改文件/跑命令的交付物？判「要拆」才走 planner，
-   * 判不准 / 判定失败 / 超时一律走普通工具循环。
-   * 以前这里是直接 `forcePlanner`：两个字的追问也会被拆成 3 路执行器、跑半小时（2026-11-19 实测）。
-   *
-   * 判定**串行**放在选路前（等它 1.4~4s）。试过与准备阶段并发发出：省了等待，但判定会在
-   * 「本轮模型/端点还没解析出来」时用磁盘默认模型去判，判定口径与本轮不一致 ——
-   * 2026-11-20 实测取舍后按用户要求改回串行（口径一致优先于省 1~4s）。
-   *
-   * 两个结构性抑制（都不是猜意图，是入口本身的形状）：
-   * - `agentServiceRequestId` 非空 = 外部提交（手机 / 频道 / 内网对端 / 转接器）：改动要
-   *   有人在桌面「变更」面板点应用才落盘，无人值守入口点了也白等，还会先对外报"完成"；
-   * - 本轮带图片 = planner 管线的 user 消息只搬文本（图片进不了子 Agent），走了就静默丢图。
-   */
-  const plannerMultiAgent =
-    typeof getAgentLimits === 'function' &&
-    getAgentLimits().plannerMultiAgentEnabled === true &&
-    !agentServiceRequestId &&
-    !(prepared && prepared.hasImages);
+  // 多 Agent 并行执行（planner 管线）只有**一个入口**：模型在普通循环里自己调 `fan_out`
+  // （见下面的 handoff）。以前这里还有一道「开跑前先问侧模型要不要拆」的前置判定：每一轮都
+  // 串行多花一次 5–7s 的 LLM 往返（`llm.complete` 实测中位），而它的结论在 240 轮实测里只有
+  // 2 轮是「拆」，另有 43% 连 JSON 都没吐出来（`max_tokens: 256` 被推理吃满）—— 纯开销。
+  // 现在由模型在自己的循环里判：它已经读过代码、知道「剩下的是不是 ≥2 个独立交付物」，
+  // 判据比一句用户文本强得多，也不额外付一次往返。
+  // 开关 `agent-limits.plannerMultiAgentEnabled` 的语义仍是**允许**：关着时 `fan_out` 不进
+  // 工具表（`renderer-tool-defs.js`），也就没有任何一轮会起 planner。
 
   state.ensureUserLocalMsgId = async function ensureUserLocalMsgId() {
     if (state.userLocalMsgId || !userGatewayPersist) return state.userLocalMsgId;
@@ -604,9 +570,8 @@ async function executeSendPrepAndRun(state) {
         ? getAgentLimits().taskTierEnabled !== false
         : true;
   /**
-   * 多 Agent 并行执行（planner 管线）的入口开关判定已在函数开头算出
-   * （见 `plannerMultiAgent`）：判定只看用户这一句，与这里的档位推断无关。
-   * 这里只留档位推断。
+   * 这里只留档位推断：planner 的入口不再由「这一句用户文本长什么样」判定
+   * （模型自己在循环里调 `fan_out` 才算数），所以两件事互不影响。
    */
   let taskTier =
     taskTierEnabled && typeof inferTaskTierFromStructure === 'function'
@@ -724,7 +689,10 @@ async function executeSendPrepAndRun(state) {
       contextAudit
     ),
     temperature: settings.temperature,
-    max_tokens: getMaxOutputTokens()
+    max_tokens: getMaxOutputTokens(),
+    // 思考档位的上行拼写（'' = 不发 reasoning_effort，由模型自己决定）。
+    // 档位归一在 `src/agent/thinking-effort.js`，这里只搬运（见 modelPick 的来源）。
+    thinkingEffort: modelPick.thinkingEffort || ''
   };
   const bookPrefixMessages = Array.isArray(payload.messages) ? payload.messages.slice() : [];
   // 压缩预检的唯一入口在 Rust 循环起步处（renderer-agent-rust-loop.js 的 compact_preflight，
@@ -766,32 +734,6 @@ async function executeSendPrepAndRun(state) {
     : String(buildSessionChatHistoryBlock({ messages: historyMessages }) || '');
   state.agentRunFrame.chatHistoryBlock = chatHistoryBlock;
   throwIfAgentAborted(runAbortController.signal);
-  // 开关只代表「允许」：这一轮到底拆不拆，问一次侧模型。判定在 Main（`agent:planner-route`，
-  // LLM 调用仍只有 `llm.complete` 一个出口）；失败 / 超时 / 拿不准一律不拆。
-  let plannerRoute = null;
-  if (plannerMultiAgent) {
-    try {
-      plannerRoute =
-        typeof agentApi === 'undefined' ||
-        !agentApi ||
-        typeof agentApi.agentPlannerRoute !== 'function'
-          ? { use: false, reason: '当前入口没有路由判定（旧版桥），按不拆处理' }
-          : await agentApi.agentPlannerRoute({
-              userText: fullText,
-              workspacePath: runWorkspacePath || state.runWorkspacePath || '',
-              model: composerModel || (payload && payload.model) || '',
-              apiConfig
-            });
-    } catch {
-      plannerRoute = { use: false, reason: '路由调用失败' };
-    }
-    throwIfAgentAborted(runAbortController.signal);
-    if (!plannerRoute || !plannerRoute.use) {
-      console.warn(
-        `[dieyun:planner] 侧模型判断：这一轮不拆（${(plannerRoute && plannerRoute.reason) || '无理由'}）`
-      );
-    }
-  }
   const baseRunOpts = {
     signal: runAbortController.signal,
     apiConfig,
@@ -803,12 +745,6 @@ async function executeSendPrepAndRun(state) {
     sysContent: sysStable,
     chatHistoryBlock,
     allowPlannerResume,
-    // 「多 Agent 并行执行」只是**允许**：真正拆不拆由侧模型这一轮判定（见上面的 plannerRoute）。
-    // 拆了的话这张卡由 planner 自己写在思考区最前（`调度 · 侧模型判定`，带判定思考）；
-    // 没拆的话在下面由 Renderer 补同一张卡 —— 两处同形，用户总能看见「凭什么这么判」。
-    forcePlanner: !!(plannerRoute && plannerRoute.use),
-    plannerRouteReason: (plannerRoute && plannerRoute.reason) || '',
-    plannerRouteThinking: (plannerRoute && plannerRoute.thinking) || '',
     runId: agentRunId,
     turnRide,
     bookPrefixMessages,
@@ -818,22 +754,22 @@ async function executeSendPrepAndRun(state) {
   };
   let run = await runAgentCompletion(payload, agentTools, placeholder, baseRunOpts);
   // 中途改道：普通循环跑到一半，模型自己调了 `fan_out`（发现这活该拆成多路并行写入）。
+  // 这是 planner 的**唯一入口** —— 它已经读过代码、知道剩下的是不是 ≥2 个独立交付物。
   // 这一段**不交付** —— 它的 trace 当 planner 的前缀（baseTrace），由 planner 出最终答复。
   const handoff = run.done ? readFanOutHandoff(run.result && run.result.trace) : null;
-  // 「没拆」也要把判定摆出来：否则用户只看到一条普通循环，不知道它为什么没并行。
-  // 但真改道时**不写这张卡**：图上先写「不拆」再写「中途改道」会自相矛盾。
-  if (run.result && plannerRoute && !plannerRoute.use && !handoff) {
-    run.result = {
-      ...run.result,
-      trace: [
-        buildPlannerJudgeTraceEntry(plannerRoute),
-        ...(Array.isArray(run.result.trace) ? run.result.trace : [])
-      ]
-    };
-  }
-  if (handoff && effectivePrepared.hasImages) {
-    // 本轮带图：planner 的 user 消息只搬文本，改道会静默丢图 —— 宁可不改道。
-    console.warn('[dieyun:planner] 本轮带图片，忽略中途改道（planner 只搬文本）');
+  // 改道只在**桌面人工轮**里生效。两个结构性抑制（都不是猜意图，是入口本身的形状）：
+  // - 本轮带图：planner 的 user 消息只搬文本（图片进不了子 Agent），走了就静默丢图；
+  // - 外部提交（手机 / 频道 / 内网对端 / 转接器）：planner 的写入要有人在桌面「变更」面板
+  //   点应用才落盘，无人值守入口点了也白等，还会先对外报「完成」。
+  const handoffBlockedBy = !handoff
+    ? ''
+    : effectivePrepared.hasImages
+      ? '本轮带图片，忽略中途改道（planner 只搬文本）'
+      : agentServiceRequestId
+        ? '外部提交的轮次不起 planner（写入要在「变更」面板人工应用）'
+        : '';
+  if (handoffBlockedBy) {
+    console.warn(`[dieyun:planner] ${handoffBlockedBy}`);
   } else if (handoff) {
     const segTrace = Array.isArray(run.result && run.result.trace) ? run.result.trace : [];
     // 模型自己已经想好怎么拆时，把它的切分当「参考」交给规划阶段（不强制采用，规划器可以改）。
@@ -910,17 +846,28 @@ async function handleSendAgentError(state, err) {
     loopApi.worktreeCleanupRun(liveRunForCleanup.gatewayRunId).catch(() => scheduleWorktreePolicyCleanup());
   }
   if (err.name === 'AbortError' || isUserAbortError(err)) {
-    if (typeof pauseComposerQueueAfterUserStop === 'function') {
+    /**
+     * 「被这一轮自己停止」还是「被同一会话的新消息顶掉」？
+     *
+     * Main 的会话单写者（`run-cancel-registry.claimSessionRun`）在新 run 到达时 abort 旧 run
+     * 并等它收尾 —— 那一刻 `sessionActiveRuns` 里放的**已经是新 run**。把这种收尾当用户停止，
+     * 会三件事全落在新 run 头上：① 往新气泡里写「已停止生成。」+ 旧 trace；
+     * ② 把新 run 的 live 登记标成 finished（此后整轮 progress / 思考流 / trace 检查点全停）；
+     * ③ 把用户**没停**的排队消息按 user_stop 暂停。归属判定复用上面那一份
+     * （`liveMatchesThisRun`，与 worktree 收尾同一判据），不另写。
+     */
+    const ownedByThisRun = liveMatchesThisRun;
+    if (ownedByThisRun && typeof pauseComposerQueueAfterUserStop === 'function') {
       pauseComposerQueueAfterUserStop(runSessionId);
     }
-    const liveRun = sessionActiveRuns.get(runSessionId);
+    const liveRun = ownedByThisRun ? sessionActiveRuns.get(runSessionId) : null;
     const stoppedTrace =
       typeof resolveStoppedDisplayTrace === 'function'
         ? resolveStoppedDisplayTrace(
-            err.trace || liveRun?.trace || getLastAgentDisplayedTrace(runSessionId) || []
+            err.trace || liveRun?.trace || (ownedByThisRun ? getLastAgentDisplayedTrace(runSessionId) : null) || []
           )
         : normalizeStoppedTrace(
-            err.trace || liveRun?.trace || getLastAgentDisplayedTrace(runSessionId) || []
+            err.trace || liveRun?.trace || (ownedByThisRun ? getLastAgentDisplayedTrace(runSessionId) : null) || []
           );
     if (liveRun && liveMatchesThisRun) liveRun.traceCheckpointClosed = true;
     finishSessionActiveRun(runSessionId, agentRunId);
@@ -929,14 +876,18 @@ async function handleSendAgentError(state, err) {
       content: '已停止生成。',
       trace: stoppedTrace,
       hitRoundLimit: false,
-      stopped: true
-    });
-    emitAgentRunEvent(runSessionId, AGENT_RUN_EVENT_TYPES.STOPPED, {
-      trace: stoppedTrace,
-      streamContent: '已停止生成。',
       stopped: true,
-      requestId: agentServiceRequestId || null
+      // 这一轮自己的占位气泡（不是「此刻登记的那条」）：被顶掉的旧 run 不许写新 run 的气泡
+      ownerRunId: agentRunId
     });
+    if (ownedByThisRun) {
+      emitAgentRunEvent(runSessionId, AGENT_RUN_EVENT_TYPES.STOPPED, {
+        trace: stoppedTrace,
+        streamContent: '已停止生成。',
+        stopped: true,
+        requestId: agentServiceRequestId || null
+      });
+    }
     if (!turnMeta && userMsgIndex >= 0) {
       turnMeta = buildFallbackTurnMeta(userMsgIndex, turnWithdrawMeta);
       state.turnMeta = turnMeta;
@@ -980,7 +931,7 @@ async function handleSendAgentError(state, err) {
     ) {
       return;
     }
-    const liveRun = sessionActiveRuns.get(runSessionId);
+    const liveRun = liveMatchesThisRun ? sessionActiveRuns.get(runSessionId) : null;
     const failedTrace =
       typeof resolveFailedDisplayTrace === 'function'
         ? resolveFailedDisplayTrace(err, liveRun, runSessionId)
@@ -994,7 +945,9 @@ async function handleSendAgentError(state, err) {
       content: `调用失败：${formatAgentApiError(err)}`,
       trace: failedTrace,
       hitRoundLimit: false,
-      error: true
+      error: true,
+      // 同上：只写这一轮自己的占位气泡，不把迟到的失败写到新 run 头上
+      ownerRunId: agentRunId
     });
     if (!turnMeta && userMsgIndex >= 0) {
       turnMeta = buildFallbackTurnMeta(userMsgIndex, turnWithdrawMeta);

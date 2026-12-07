@@ -42,6 +42,7 @@ async fn drop_images_only_strips_targeted_messages() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -97,6 +98,7 @@ async fn loop_folds_messages_before_next_llm_call() {
             token_budget: 4096,
             trigger_ratio: 0.8,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -196,6 +198,7 @@ fn start_returns_need_llm() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     assert_eq!(r.phase, "need_llm");
@@ -225,6 +228,7 @@ fn one_runs_lock_does_not_block_other_runs() {
         token_budget: 0,
         trigger_ratio: 0.0,
         run_id: None,
+        reasoning_effort: None,
     };
     let a = mgr.start(params("run a")).unwrap();
     let b = mgr.start(params("run b")).unwrap();
@@ -268,6 +272,7 @@ async fn normal_done_returns_messages_for_continuation_guard() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -313,6 +318,7 @@ async fn reasoning_only_turn_yields_no_content_but_keeps_thought() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -363,6 +369,7 @@ async fn single_channel_content_becomes_thought_not_visible_reply() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -467,6 +474,7 @@ async fn limit_branches_never_promote_reasoning_to_content() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     {
@@ -506,6 +514,7 @@ async fn limit_branches_never_promote_reasoning_to_content() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     let done2 = mgr
@@ -553,6 +562,7 @@ async fn single_channel_limit_never_stores_reasoning_as_answer() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     {
@@ -625,6 +635,7 @@ async fn cancel_reports_truth_and_drops_the_run() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     assert!(mgr.cancel(&start.run_id).unwrap(), "第一次要报真");
@@ -664,6 +675,7 @@ async fn tool_limit_leaves_no_dangling_tool_calls_in_messages() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -724,6 +736,7 @@ async fn tool_call_assistant_message_keeps_reasoning_content() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -782,6 +795,7 @@ async fn round_limit_blocks_tool_delegate() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -835,6 +849,7 @@ async fn length_stop_does_not_delegate_truncated_tool_calls() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 
@@ -901,6 +916,7 @@ async fn invalid_tool_arguments_are_not_delegated() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
 

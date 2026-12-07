@@ -98,9 +98,14 @@ build-installer.bat 0.0.29
 - 构建 Windows NSIS 安装包
 - 构建 Ubuntu deb（`npm run pack:deb:remote`，跨机打到 Linux 构建机；没配 `dieyun-linux-build.local.json` / `DIEYUN_LINUX_CORE_SSH` 或加 `-SkipDeb` 时跳过）
 - 构建 Android APK
-- 构建无界面服务器包（`npm run build:headless` = `pack:dieyun-core:linux` → `pack:deb:headless` → 结构自检 → `publish:headless-apt` 更新内网 apt 源 → 索引自检；产物落 `dist/`，源目录落 `release/headless-apt/`，**不进 COS / Y: / 桌面更新通道**）
+- 构建无界面服务器包（`npm run build:headless` = `pack:dieyun-core:linux` → `pack:deb:headless` → 结构自检 → `publish:headless-apt` 更新本仓 apt 源目录 → 索引自检；随后把该目录 `--out` 发到站点的子路径 `<Y:>\client-electron\updates-published\apt\dieyun`，服务器侧 `apt upgrade` 即更新，见 `docs/HEADLESS.md` §8）
 - 发布到 `Y:\client-electron\updates-published`（PC + Android + Ubuntu deb，deb 与 `latest-linux.yml` 成对）
 - 上传到腾讯 COS（同上，deb 与 `latest-linux.yml` 成对）
+
+> **服务器版 apt 源必须跟着发版走**：它不走桌面自动更新通道，「有没有新版本」完全等于「apt 源目录里有没有更新的 deb」。
+> 这一步曾经只在文档里、脚本里根本没有 —— 结果 2026-11-08 到 12-06 之间发了 16 个版本，服务器的 apt 源一直停在
+> 0.1.76，服务器上 `apt-cache policy` 与网页「检查更新」都如实报「已是最新（0.1.75）」，看着像没发版。
+> 现在它是发版链第 7 步，`npm run check:contracts` 会断言它还在（`scripts/check-repo-contracts.cjs`）。
 
 发布前确认：
 

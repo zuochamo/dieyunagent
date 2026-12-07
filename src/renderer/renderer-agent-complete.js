@@ -1,4 +1,4 @@
-/* global sessionActiveRuns, currentSessionId, messages, loopApi, settings, gwState, showAgentToast, finalizeAssistantBubble, settleAssistantBubbleAfterLoop, finalizeUserTurnFooter, renderAssistantBubbleContent, resolveRunPlaceholder, runAgentCompletion, getSessionAbortSignal, createAgentAbortError, throwIfAgentAborted, waitForAgentAbortable, isUserAbortError, formatAgentApiError, compactPlainText, applyReadinessNote, capturePlanApplyForUndo, handleWorktreeApplyAfterRun, beginPlanWorktreeTracking, schedulePlanWorktreeChangesRefresh, openWorktreeReviewAfterPlan, maybeEnforceWorktreeCleanupPolicy, scheduleWorktreePolicyCleanup, markTurnWorktreeOnly, getCurrentUndoTurnId, finalizeUndoForUserTurn, saveAgentPlanState, saveAgentRunState, saveAssistantTraceRecord, persistStoppedAssistant, buildAgentStateSnapshot, stepsFromAgentPlan, trackArtifactsFromTrace, emitAgentRunEvent, AGENT_RUN_EVENT_TYPES, finishSessionActiveRun, syncComposerForActiveSession, noteComposerSessionUsage, reportTokensToMain, clearAgentContinueState, setAgentContinueState, setAgentExecutionContext, invalidateSessionMessageCache, refreshHistoryList, scrollChat, collapseChatThinkingTraces, packAssistantMeta, buildPersistedAssistantContent, persistAssistantTranscriptText, extractBookPrefixMessages, reprojectContinueLoopMessages, refreshTurnRideFromArchive, normalizeAssistantReplyForStorage, unpackAssistantMeta, splitPersistedAssistantTrace, humanizeModelId, formatModelFooterLabel, getTextModelId, buildStoppedFooterMeta, buildFallbackTurnMeta, resolveUserMsgCreatedAt, withdrawUserTurn, appendBubble, agentApi, captureTurnBatchCheckpoint, getPendingWorktreeApply, setPendingResumeCheckpoint, clearPendingResumeCheckpoint, tryDetectResumeCheckpoint, maybeSaveRunningTraceCheckpoint, createTraceRunId, getAgentToolCallLimit, getAgentMaxRounds, clearComposerQueuePause, getAgentLimits, AgentRoundText */
+/* global sessionActiveRuns, currentSessionId, messages, loopApi, settings, gwState, showAgentToast, finalizeAssistantBubble, settleAssistantBubbleAfterLoop, finalizeUserTurnFooter, renderAssistantBubbleContent, resolveRunPlaceholder, runAgentCompletion, getSessionAbortSignal, createAgentAbortError, throwIfAgentAborted, waitForAgentAbortable, isUserAbortError, formatAgentApiError, compactPlainText, applyReadinessNote, capturePlanApplyForUndo, handleWorktreeApplyAfterRun, beginPlanWorktreeTracking, schedulePlanWorktreeChangesRefresh, openWorktreeReviewAfterPlan, maybeEnforceWorktreeCleanupPolicy, scheduleWorktreePolicyCleanup, markTurnWorktreeOnly, getCurrentUndoTurnId, finalizeUndoForUserTurn, saveAgentPlanState, saveAgentRunState, saveAssistantTraceRecord, persistStoppedAssistant, buildAgentStateSnapshot, stepsFromAgentPlan, trackArtifactsFromTrace, emitAgentRunEvent, AGENT_RUN_EVENT_TYPES, finishSessionActiveRun, syncComposerForActiveSession, noteComposerSessionUsage, reportTokensToMain, clearAgentContinueState, setAgentContinueState, setAgentExecutionContext, invalidateSessionMessageCache, refreshHistoryList, scrollChat, collapseChatThinkingTraces, packAssistantMeta, buildPersistedAssistantContent, persistAssistantTranscriptText, extractBookPrefixMessages, reprojectContinueLoopMessages, refreshTurnRideFromArchive, normalizeAssistantReplyForStorage, unpackAssistantMeta, splitPersistedAssistantTrace, humanizeModelId, formatModelFooterLabel, getTextModelId, buildStoppedFooterMeta, buildFallbackTurnMeta, resolveUserMsgCreatedAt, withdrawUserTurn, appendBubble, agentApi, captureTurnBatchCheckpoint, getPendingWorktreeApply, setPendingResumeCheckpoint, clearPendingResumeCheckpoint, tryDetectResumeCheckpoint, maybeSaveRunningTraceCheckpoint, createTraceRunId, getAgentToolCallLimit, getAgentMaxRounds, clearComposerQueuePause, getAgentLimits, AgentRoundText, pinDeliverableMediaInAnswer */
 'use strict';
 
 function buildAgentRunOptsForContinue(fc) {
@@ -200,8 +200,14 @@ async function pauseAgentForNetworkDisconnect(fc, err) {
     reason: 'network',
     runId: partial.runId || fc.agentRunId || null
   });
+  // 正文只放**真实产出**。以前这里在「这一拍还没吐字」时补一句
+  // 「连接中断，已保存当前进度。」当正文，于是它变成一个普通助手气泡：续跑
+  // （`resumeAgentToolLoop`）只复用 `fc.placeholder` 那一个元素，而收尾过的气泡已经不带
+  // `.loading`（`removeStrayAssistantLoadingBubbles` 只清 loading 气泡），这句假正文就永久
+  // 留在对话里，恢复成功也擦不掉。可恢复性由思考区那行「继续」（`formatAgentContinueHint`）
+  // 单一表达，这里不再抄进正文。
   finalizeAssistantBubble(fc.runSessionId, fc.placeholder, {
-    content: partial.content || '连接中断，已保存当前进度。',
+    content: partial.content || '',
     trace: partial.trace || [],
     hitRoundLimit: true
   });
@@ -252,7 +258,7 @@ function mergeTraceSegments(baseTrace, segmentTrace) {
 
 async function completeAgentRunAfterSuccess(run, fc) {
   const rawReply = run.result?.content || '';
-  const trace = Array.isArray(run.result?.trace) ? run.result.trace : [];
+  let trace = Array.isArray(run.result?.trace) ? run.result.trace : [];
   const runSessionId = fc.runSessionId;
   const completingRunId = fc.agentRunId || run.result?.runId || null;
   if (typeof holdComposerQueueFlush === 'function') holdComposerQueueFlush(runSessionId);
@@ -264,6 +270,23 @@ async function completeAgentRunAfterSuccess(run, fc) {
   let completionGatePassed = true;
   let finalReadiness = null;
   let reply = normalizeAssistantReplyForStorage(rawReply, trace);
+  // 交付媒体先固定（单一入口 `pinDeliverableMediaInAnswer`）：把这一轮要展示的图/音视频收进
+  // 用户级附件库，并把 trace / 正文里的引用改指向正式副本。之后模型清临时目录（`.dieyun/tmp`）
+  // 也不会让历史消息悬空成「文件已不在」—— 界面是按路径回读的（见 `renderer-answer-figures.js`）。
+  // 固定失败只保持原样，不挡交付。
+  if (typeof pinDeliverableMediaInAnswer === 'function') {
+    try {
+      const pinned = await pinDeliverableMediaInAnswer({
+        trace,
+        content: reply,
+        sessionId: runSessionId
+      });
+      reply = pinned.content;
+      trace = pinned.trace;
+    } catch {
+      /* 保持原样 */
+    }
+  }
   if (
     String(runSessionId) === String(currentSessionId || '') &&
     typeof settleAssistantBubbleAfterLoop === 'function'

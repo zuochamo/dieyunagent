@@ -367,6 +367,20 @@ function buildShim({ gatewayUrl, webToken, workspacePath, modelSettings, rustCor
       gatewayEventSubs.add(cb);
       return () => gatewayEventSubs.delete(cb);
     },
+    // preload: ipcRenderer.invoke('app:get-version') → 版本字符串。
+    // 浏览器里读同一个服务端的 /api/version（它读的就是包内 package.json，与 apt 装的那份一致），
+    // 免得「关于应用」在 headless 里只剩 index.html 的占位符「版本 -」。
+    // 注意：buildShim 的返回体是一段模板字符串，这里不许出现反引号（会提前结束模板）。
+    getVersion: async () => {
+      try {
+        const res = await fetch('/api/version', { cache: 'no-store' });
+        const json = await res.json();
+        return String((json && json.version) || '').trim();
+      } catch (e) {
+        console.warn('[dieyun-headless] 读取版本失败：', e && e.message);
+        return '';
+      }
+    },
     // preload: ipcRenderer.invoke('permissions:get') → 与 gateway.getPermissions() 同一份。
     // 读服务端现价（改了档位后别的页/别的入口立刻一致），断线时退回上次已知值。
     getPermissions: async () => {

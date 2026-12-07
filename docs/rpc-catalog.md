@@ -2,7 +2,7 @@
 
 > 勿手改。更新 RPC 注册后运行 `npm run generate:rpc-catalog`，CI 用 `npm run verify:rpc-catalog` 校验。
 
-生成时间：2026-11-25T04:54:51.027Z
+生成时间：2026-12-07T12:09:57.273Z
 
 | 统计 | 数量 |
 |------|------|
@@ -185,7 +185,7 @@
 | `lsp.settings_get` | gateway | gateway/handlers/lsp-workspace.js | — |
 | `lsp.settings_set` | gateway | gateway/handlers/lsp-workspace.js | — |
 
-### memory (52)
+### memory (51)
 
 | Method | Layer | Gateway source | Rust |
 |--------|-------|----------------|------|
@@ -212,7 +212,6 @@
 | `memory.long_vector_status` | both | gateway/handlers/memory.js | yes |
 | `memory.message_append` | both | gateway/handlers/memory.js | yes |
 | `memory.messages_after` | both | gateway/handlers/memory.js | yes |
-| `memory.messages_clear` | gateway | gateway/handlers/memory.js | — |
 | `memory.messages_delete_turn` | both | gateway/handlers/memory.js | yes |
 | `memory.messages_older` | both | gateway/handlers/memory.js | yes |
 | `memory.messages_recent` | both | gateway/handlers/memory.js | yes |
@@ -242,10 +241,11 @@
 | `memory.sessions_with_messages` | both | gateway/handlers/memory.js | yes |
 | `memory.touch_session` | both | gateway/handlers/memory.js | yes |
 
-### model (1)
+### model (2)
 
 | Method | Layer | Gateway source | Rust |
 |--------|-------|----------------|------|
+| `model.detect_thinking` | gateway | gateway/handlers/model.js | — |
 | `model.probe` | gateway | gateway/handlers/model.js | — |
 
 ### permissions (2)

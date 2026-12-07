@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-25T04:54:51.027Z",
+  "generatedAt": "2026-12-07T12:09:57.273Z",
   "description": "Auto-generated RPC method index for dieyunagent Gateway + dieyun-core",
   "stats": {
     "total": 192,
@@ -1099,14 +1099,6 @@
       ]
     },
     {
-      "method": "memory.messages_clear",
-      "layer": "gateway",
-      "gateway": [
-        "gateway/handlers/memory.js"
-      ],
-      "rust": []
-    },
-    {
       "method": "memory.messages_delete_turn",
       "layer": "both",
       "gateway": [
@@ -1367,6 +1359,14 @@
       "rust": [
         "dieyun-runtime/rpc/registry.rs"
       ]
+    },
+    {
+      "method": "model.detect_thinking",
+      "layer": "gateway",
+      "gateway": [
+        "gateway/handlers/model.js"
+      ],
+      "rust": []
     },
     {
       "method": "model.probe",

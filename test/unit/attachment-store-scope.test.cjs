@@ -143,6 +143,86 @@ describe('attachment store: 用户级附件库', () => {
     );
   });
 
+  it('SSH 会话 + **本机**源文件（拖入 / 选择 / 粘贴）：读本机磁盘再上传，不去远端找', async () => {
+    // 2026-12-07 回归：这一层一度「一律按落点那台机器读源」，于是 SSH 会话里
+    // 拖入本机图片必然 FILE_NOT_FOUND（拿 C:\… 去远端 sftpStat），整个 files:stage 拒绝。
+    const srcDir = makeDir();
+    const srcPath = path.join(srcDir, 'local-shot.png');
+    fs.writeFileSync(srcPath, Buffer.from('local-bytes'));
+    const ssh = fakeSsh(REMOTE_HOME);
+    const remoteReads = [];
+    ssh.sftpStat = async (p) => {
+      remoteReads.push(['stat', p]);
+      throw new Error('远端没有这个文件');
+    };
+    ssh.sftpReadFile = async (p) => {
+      remoteReads.push(['read', p]);
+      throw new Error('远端没有这个文件');
+    };
+    const staged = await stageAttachment({
+      target: { kind: 'ssh', host: 'dieyunx', port: 22, username: 'dieyunx', remotePath: SESSION_WORKTREE },
+      ssh,
+      readableDirPath: makeDir(),
+      userDataPath: makeDir(),
+      srcPath,
+      originalName: 'local-shot.png'
+    });
+    expect(remoteReads).toEqual([]);
+    expect(ssh.writes).toHaveLength(1);
+    expect(ssh.writes[0].size).toBe(Buffer.byteLength('local-bytes'));
+    expect(ssh.writes[0].path.startsWith(`${REMOTE_HOME}/.dieyun/attachments/`)).toBe(true);
+    expect(staged.remote).toBe(true);
+  });
+
+  it("srcMachine:'session'（交付媒体固定）：源文件在会话那台机器上，用 sftp 读", async () => {
+    const ssh = fakeSsh(REMOTE_HOME);
+    const remoteReads = [];
+    ssh.sftpStat = async (p) => {
+      remoteReads.push(['stat', p]);
+      return { size: 9 };
+    };
+    ssh.sftpReadFile = async (p, len, off) => {
+      remoteReads.push(['read', p, len, off]);
+      return { buf: Buffer.alloc(len, 0x41) };
+    };
+    const staged = await stageAttachment({
+      target: { kind: 'ssh', host: 'dieyunx', port: 22, username: 'dieyunx', remotePath: SESSION_WORKTREE },
+      ssh,
+      readableDirPath: makeDir(),
+      userDataPath: makeDir(),
+      srcPath: `${SESSION_WORKTREE}/.dieyun/tmp/shot-1.png`,
+      srcMachine: 'session',
+      originalName: 'shot-1.png'
+    });
+    expect(remoteReads).toEqual([
+      ['stat', `${SESSION_WORKTREE}/.dieyun/tmp/shot-1.png`],
+      ['read', `${SESSION_WORKTREE}/.dieyun/tmp/shot-1.png`, 9, 0]
+    ]);
+    expect(ssh.writes).toHaveLength(1);
+    expect(ssh.writes[0].size).toBe(9);
+    expect(staged.remote).toBe(true);
+  });
+
+  it('机器选错时明确报错，不静默交空文件', async () => {
+    const ssh = fakeSsh(REMOTE_HOME);
+    ssh.sftpStat = async () => {
+      throw new Error('no such file');
+    };
+    await assert.rejects(
+      () =>
+        stageAttachment({
+          target: { kind: 'ssh', remotePath: SESSION_WORKTREE },
+          ssh,
+          readableDirPath: makeDir(),
+          userDataPath: makeDir(),
+          srcPath: `${SESSION_WORKTREE}/gone.png`,
+          srcMachine: 'session',
+          originalName: 'gone.png'
+        }),
+      (err) => err && err.code === 'FILE_NOT_FOUND'
+    );
+  });
+
   it('保留策略与落盘用同一份目录解析（resolveAttachmentsDir 是唯一来源）', () => {
     const ssh = fakeSsh(REMOTE_HOME);
     expect(resolveAttachmentsDir({ target: { kind: 'ssh', remotePath: SESSION_WORKTREE }, ssh })).toEqual({

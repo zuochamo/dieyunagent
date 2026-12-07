@@ -1,4 +1,4 @@
-/* global window, document, $, escapeHtml, uiText, closeSettingsModal, closeExecuteModal, closeHelpModal, closeAutomationEditor */
+/* global window, document, $, escapeHtml, uiText, closeSettingsModal, closeExecuteModal, closeHelpModal */
 const windowApi = window.diecloud || {};
 
 /** Match left menubar icons: 24 viewBox @ 12px, stroke ~1.75 */
@@ -8,7 +8,9 @@ const WIN_CTRL_SVG = {
   min: `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}" stroke-linecap="round"/></svg>`,
   max: `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><rect x="5.5" y="5.5" width="13" height="13" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}"/></svg>`,
   restore: `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M5.5 14V6.5H13" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}" stroke-linejoin="miter"/><rect x="10.5" y="10.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}"/></svg>`,
-  close: `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}" stroke-linecap="round"/></svg>`
+  close: `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}" stroke-linecap="round"/></svg>`,
+  // 「返回上一层」：和窗口控制同尺寸同粗细，落在标题栏里不显突兀
+  back: `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M18.5 12H6M10.8 6.8 6 12l4.8 5.2" fill="none" stroke="currentColor" stroke-width="${TITLEBAR_ICON_STROKE}" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 };
 
 function setMaximizeButtonState(btn, maxed) {
@@ -28,6 +30,7 @@ function paintWinControlButton(btn) {
   btn.classList.add('titlebar-btn-win');
   if (kind === 'min') btn.innerHTML = WIN_CTRL_SVG.min;
   else if (kind === 'max') btn.innerHTML = WIN_CTRL_SVG.max;
+  else if (kind === 'back') btn.innerHTML = WIN_CTRL_SVG.back;
   else if (kind === 'close') btn.innerHTML = WIN_CTRL_SVG.close;
 }
 
@@ -36,16 +39,22 @@ function initWinControlIcons(root) {
   scope.querySelectorAll('[data-win-control]').forEach(paintWinControlButton);
 }
 
-async function syncMainWindowMaxButton() {
+/**
+ * 所有「最大化 / 还原」按钮（主标题栏 + 设置 / 执行 / 帮助 / 定时任务弹窗的标题栏）
+ * 都画**同一个窗口的真实状态**：那些按钮控制的是这个应用窗口，不是弹窗自己的尺寸。
+ * 状态来源只有 `windowApi.windowIsMaximized()`（Main 侧是 electron 的 window.isMaximized）。
+ */
+const WINDOW_MAX_BUTTON_IDS = ['win-max', 'settings-max', 'execute-max', 'help-max'];
+
+async function syncWindowMaxButtons() {
   if (!windowApi.windowIsMaximized) return;
-  const winMax = $('win-max');
-  if (!winMax) return;
+  let maxed = false;
   try {
-    const maxed = await windowApi.windowIsMaximized();
-    setMaximizeButtonState(winMax, maxed);
+    maxed = !!(await windowApi.windowIsMaximized());
   } catch {
-    // ignore
+    return;
   }
+  for (const id of WINDOW_MAX_BUTTON_IDS) setMaximizeButtonState($(id), maxed);
 }
 
 function bindWindowControls({ minId, maxId, closeId, onClose }) {
@@ -63,21 +72,19 @@ function bindWindowControls({ minId, maxId, closeId, onClose }) {
   });
 }
 
-/** 设置/技能等弹窗：最大化铺满遮罩，最小化仍收起整个应用窗口 */
-function bindDialogControls({ overlayId, minId, maxId, closeId, onClose }) {
-  const overlay = $(overlayId);
+/** 设置/技能等弹窗的标题栏：窗口控制与主界面同一套语义 —— 最小化 / 最大化这个窗口 / 关闭弹窗。 */
+function bindDialogControls({ minId, maxId, closeId, onClose }) {
   const winMin = $(minId);
   const winMax = $(maxId);
   const winClose = $(closeId);
-  if (!overlay || !winMax || !winClose) return;
+  if (!winMax || !winClose) return;
 
   if (winMin && windowApi.windowMinimize) {
     winMin.addEventListener('click', () => windowApi.windowMinimize());
   }
-  winMax.addEventListener('click', () => {
-    const maxed = overlay.classList.toggle('dialog-maximized');
-    setMaximizeButtonState(winMax, maxed);
-  });
+  if (windowApi.windowToggleMaximize) {
+    winMax.addEventListener('click', () => windowApi.windowToggleMaximize());
+  }
   winClose.addEventListener('click', () => {
     if (typeof onClose === 'function') onClose();
   });
@@ -107,40 +114,30 @@ function setupTitlebar() {
   const drag = $('titlebar-drag');
   bindWindowControls({ minId: 'win-min', maxId: 'win-max', closeId: 'win-close' });
   bindDialogControls({
-    overlayId: 'settings-overlay',
     minId: 'settings-min',
     maxId: 'settings-max',
     closeId: 'settings-close',
     onClose: () => closeSettingsModal()
   });
   bindDialogControls({
-    overlayId: 'execute-overlay',
     minId: 'execute-min',
     maxId: 'execute-max',
     closeId: 'execute-close',
     onClose: () => closeExecuteModal()
   });
   bindDialogControls({
-    overlayId: 'help-overlay',
     minId: 'help-min',
     maxId: 'help-max',
     closeId: 'help-close',
     onClose: () => closeHelpModal()
   });
-  bindDialogControls({
-    overlayId: 'automation-editor-overlay',
-    minId: 'automation-editor-min',
-    maxId: 'automation-editor-max',
-    closeId: 'automation-editor-close',
-    onClose: () => closeAutomationEditor()
-  });
   if (drag && windowApi.windowToggleMaximize) {
     drag.addEventListener('dblclick', () => windowApi.windowToggleMaximize());
   }
   if (windowApi.onWindowMaxState) {
-    windowApi.onWindowMaxState(() => syncMainWindowMaxButton());
+    windowApi.onWindowMaxState(() => syncWindowMaxButtons());
   }
-  syncMainWindowMaxButton();
+  syncWindowMaxButtons();
   updateTitlebarVersion().catch(() => {});
 }
 setupTitlebar();
@@ -275,6 +272,6 @@ window.addEventListener('dieyun:language-change', () => {
   // 图表空态文案来自 uiText，会随语言变化，逐元素比较即可发现并重绘
   renderStatusPayload(lastStatusPayload);
   if (typeof updateHelpStatsGatewayStatus === 'function') updateHelpStatsGatewayStatus();
-  syncMainWindowMaxButton();
+  syncWindowMaxButtons();
 });
 initStatusPanel();

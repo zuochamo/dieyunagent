@@ -34,6 +34,7 @@ async fn outbound_body_is_projected_once_by_core() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     let run_id = start.run_id.clone();
@@ -95,6 +96,8 @@ fn spec_for(addr: std::net::SocketAddr) -> DriveSpec {
         include_raw: false,
         // 出站投影据此决定要不要补 `reasoning_content`（能力表声明）
         echo_reasoning: false,
+        // 思考档位：Node 归一后的上行拼写；None = 不发该字段
+        reasoning_effort: None,
     }
 }
 
@@ -266,6 +269,7 @@ fn start_params(run_id: Option<&str>, messages: Vec<serde_json::Value>) -> crate
         token_budget: 0,
         trigger_ratio: 0.0,
         run_id: run_id.map(|s| s.to_string()),
+        reasoning_effort: None,
     }
 }
 
@@ -596,6 +600,7 @@ async fn drives_a_tool_free_turn_to_done() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .expect("start");
 
@@ -642,6 +647,7 @@ async fn stops_at_need_tools_and_hands_execution_back() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .expect("start");
 
@@ -667,4 +673,37 @@ async fn stops_at_need_tools_and_hands_execution_back() {
         }
         other => panic!("应停在 need_tools，实际 {:?}", other.phase()),
     }
+}
+
+/// 拒图判定（自愈路径的入口）：判错的两个方向都要钉住。
+///
+/// 判太窄 = 不自愈（整轮 400 失败，用户看到对话忽然全挂）；
+/// 判太宽 = 把无关 400 当拒图，白摘一轮图。
+///
+/// 第一条用例是实测文案（上游 code 11135），旧的内联窄词表
+/// （`unsupported|invalid|not supported|upload`）判不出来 —— 词表因此补上了
+/// `image data rejected` / `replace the image` 这些实测写法。词表就留在
+/// `driver.rs` 的 `IMAGE_REJECT_SUBJECTS` / `IMAGE_REJECT_WORDS`，**刻意不进**
+/// `agent-shared.json`（那份文件是「Node 与 Rust 两侧都用」的词表，而这里 Node 侧
+/// 已无消费者，见 driver.rs 同名注释）。第二条 `max_tokens too large` 说明
+/// 「提到图片」这个前置条件不能省。
+#[test]
+fn image_reject_detection_matches_real_provider_wording() {
+    // 实测：措辞里既没有 unsupported 也没有 invalid image。
+    assert!(looks_like_image_reject(
+        r#"HTTP 400 {"error":{"code":400,"gateway_hint":"image data rejected by upstream","message":"upstream 400: {\"code\":11135,\"msg\":\"Please start a new conversation, replace the image, and try again.\"}"}}"#
+    ));
+    assert!(looks_like_image_reject(
+        r#"HTTP 400 {"error":{"message":"Error from provider: .messages[27].image[0]: You have uploaded an unsupported image."}}"#
+    ));
+    assert!(looks_like_image_reject("HTTP 400 unsupported media type"));
+
+    // 判太宽的反例：含 invalid / too large，但跟图片无关。
+    assert!(!looks_like_image_reject("HTTP 400 invalid api key"));
+    assert!(!looks_like_image_reject(
+        "HTTP 400 invalid_request_error: max_tokens too large"
+    ));
+    assert!(!looks_like_image_reject("HTTP 400 content blocked by moderation"));
+    assert!(!looks_like_image_reject("HTTP 402 insufficient quota"));
+    assert!(!looks_like_image_reject(""));
 }

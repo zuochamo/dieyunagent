@@ -20,6 +20,8 @@ export interface StartParams {
   triggerRatio?: number;
   /** 宿主指定的 runId（可选）：给了就用它。  宿主要在本轮**发请求之前**订阅增量事件（按 runId 过滤）；等 core 生成 id 再返回就晚了， 第一轮的增量会丢。 */
   runId?: string | null;
+  /** 思考档位（`reasoning_effort` 的上行拼写；空 = 不发该字段）。  值的唯一来源是 Node `src/agent/thinking-effort.js`（档位枚举 + 归一）。 内核**不读它做判定**：它由 `rpc::drive_spec` 取到、经出站投影原样并进请求体 （出站形状只有一个作者，见 `agent/outbound.rs`）。留字段是为了 `core-contracts.d.ts` 不漂。 */
+  reasoningEffort?: string | null;
 }
 
 /** 来自 `crates/dieyun-runtime/src/agent/loop_run/mod.rs`（Rust `ToolCallInput`）。 */

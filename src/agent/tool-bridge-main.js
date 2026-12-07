@@ -14,6 +14,7 @@ const {
 } = require('./project-memory-file');
 const { isRendererOnlyTool, requestToolFromRenderer } = require('./renderer-tool-delegate');
 const { getToolHarnessSession, clearToolHarnessSession } = require('./tool-harness');
+const { pinToolResultMedia } = require('./deliverable-media');
 // 关卡装配（归一 + before/after 顺序）的唯一来源；本文件只追加自己的 after 关卡。
 const { createToolCall } = require('./tool-gate');
 const { isMutatingAgentTool, MUTATING_TOOLS } = require('./tool-classify');
@@ -847,6 +848,38 @@ function createMainToolBridge(deps) {
           stage: 'after',
           run(c) {
             c.result = sanitizeToolResultForApi(c.name, c.result);
+          }
+        },
+        {
+          /**
+           * 交付媒体固定：工具结果里的 `imagePaths` 换成**用户级附件库**里的副本。
+           *
+           * 时机就是「图刚产生 / 刚被读过」这一刻 —— 文件一定还在。之后模型自己
+           * `rm -rf .dieyun/tmp` 清临时目录、或工作区被回收，界面按路径回读也不会悬空。
+           * 语义与界面的 `renderer-answer-figures.js#traceToolMediaPaths` 对齐：这里只换
+           * `imagePaths` 的落点，不动工具结果里的其它字段（模型看到的路径仍然是可读的副本路径）。
+           *
+           * `workspaceRoots` 只固定**工作区里**的图。注意本地会话的视觉副本落在
+           * `<ws>/.dieyun/tool-output/vision/…`（`tool-output-spill.js` 的本地分支），
+           * 它同样会被 `visionImageKeepFiles` 与工作区清理回收 —— 所以本地会话确实会
+           * 多存一份副本（约 200KB/张），那是**必要的**代价，不是重复存储的 bug。
+           */
+          id: 'pin-deliverable-media',
+          stage: 'after',
+          async run(c) {
+            if (!c.result || typeof c.result !== 'object') return;
+            try {
+              c.result = await pinToolResultMedia(c.result, {
+                gateway,
+                sessionId: ctx.sessionId,
+                userDataPath,
+                // 只固定工作区里的图：虚拟/远端工作区的视觉副本在
+                // `<userData>/tool-output/vision/…`，本来就不受工作区回收影响。
+                workspaceRoots: [ctx.worktreePath, ctx.workspacePath]
+              });
+            } catch {
+              /* 固定失败不影响工具结果：界面照旧如实说「文件已不在」 */
+            }
           }
         },
         {

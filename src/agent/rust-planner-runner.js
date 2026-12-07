@@ -367,13 +367,20 @@ async function runRustPlannerPipeline(deps, payload, opts = {}) {
     ? Math.floor(workerLimitCfg)
     : 1;
 
+  // 这一轮是不是「模型在循环里自己要求改道」（`fan_out`）进来的：此时**勘察已经做过** ——
+  // 主循环先读了代码、才判出「剩下 >=2 个独立交付物」，再把它的切分作为参考带过来。
+  // 再跑一遍只读勘察 = 把同一份调研做第二遍（实测每轮多花几分钟、还要多派研究子 Agent）。
+  // 只有一路执行器的判定不在这里做（那时还没有计划），见 `need_plan_llm` 之后的收手判定。
+  const handoffConfirmed =
+    String(payload.plannerRoutePhase || '').trim() === roundText.PLANNER_HANDOFF_PHASE;
+
   const startParams = {
     model: payload.model || settings.textModel,
     sysContent: payload.sysContent || '',
     userText: payload.userText || '',
     chatHistoryBlock: payload.chatHistoryBlock || '',
     hasImages: !!payload.hasImages,
-    hasExploreTools: exploreTools.length > 0,
+    hasExploreTools: exploreTools.length > 0 && !handoffConfirmed,
     maxWorkerRetries: 1,
     bestOfN: enabledBestOfN,
     maxOutputTokens: clampModelRuntimeValue('maxOutputTokens', settings.maxOutputTokens ?? settings.maxTokens),
@@ -476,15 +483,15 @@ async function runRustPlannerPipeline(deps, payload, opts = {}) {
     rebuildUiTrace();
   };
 
-  // 「为什么这一轮走了 planner」必须写在最前面：开关只代表**允许**，真正拍板的是侧模型
-  // （`src/agent/planner-router.js`）。没有这一行，用户看到 3 路执行器时无法判断是「我自己开的」
-  // 还是「判定器判的」，也无从复盘某次误判。`thought` 是结论 + 理由，`fullThought` 带判定模型
-  // 的思考原文；Renderer 在「不拆」时补的是同一张卡（phase 名同源 `agent-round-text`）。
+  // 「为什么这一轮走了 planner」必须写在最前面。planner 只有一个入口：模型在普通循环里
+  // 自己调了 `fan_out`（剩下的事 ≥2 个彼此独立、都要改文件/跑命令），Renderer 读到这次调用后
+  // 用同一份请求起 planner。这个理由（模型原话）就是这张卡的内容 —— 没有它，用户看到 3 路
+  // 执行器时无法判断是自己开的还是模型判的，也无从复盘某次误判。
   const plannerRouteReason = String(payload.plannerRouteReason || '').trim();
   const plannerRouteThinking = String(payload.plannerRouteThinking || '').trim();
   const plannerRoutePhase =
-    String(payload.plannerRoutePhase || '').trim() || roundText.PLANNER_ROUTE_PHASE;
-  const routeThought = plannerRouteReason || '侧模型判定：拆成多路并行走 planner';
+    String(payload.plannerRoutePhase || '').trim() || roundText.PLANNER_HANDOFF_PHASE;
+  const routeThought = plannerRouteReason || '模型在循环里要求改道：拆成多路并行执行';
   const routeNoteEntry =
     plannerRouteReason || plannerRouteThinking
       ? {
@@ -1010,6 +1017,31 @@ async function runRustPlannerPipeline(deps, payload, opts = {}) {
         );
         if (phase?.plan) {
           latestPlan = sanitizePlanBestOfN(phase.plan, enabledBestOfN);
+          // 拆解的**唯一收益**是「多路执行器并发写不同文件集」（`plannerMaxParallelWorkers` 之内）。
+          // 计划里所有子任务都落在同一个执行器上时，planner 只是把同样串行的活搬进一份冷启动
+          // 副本里，再额外付「拆解 / 验收 / 汇总」三次屏障调用和一次合并 —— 实测（2026-12-01、
+          // 2026-12-02 两轮真实 run）子任务全部落在执行器 A，墙钟只长不短。
+          // 所以这里收手：把这一轮交回宿主，由**同一个循环**继续做（它有完整对话上下文）。
+          const planWorkers = new Set(
+            (Array.isArray(latestPlan.subtasks) ? latestPlan.subtasks : []).map((st) =>
+              String((st && st.worker) || 'A')
+            )
+          );
+          if (planWorkers.size < 2) {
+            await bridge.invoke('planner.run.cancel', { runId }, 10000).catch(() => {});
+            pushTrace(phase.trace);
+            const reason =
+              `计划只有 1 个执行器（${[...planWorkers].join('、')}）：没有可并行写入的独立交付物，` +
+              '改回普通循环继续执行（不建副本、不额外验收汇总）';
+            uiTrace.push({
+              phase: '调度 · 放弃并行',
+              thought: reason,
+              fullThought: reason,
+              tools: []
+            });
+            pushUiTrace();
+            return { plannerFallback: { reason, plan: latestPlan }, trace: uiTrace.slice() };
+          }
           await persistPlannerCheckpoint();
           pushUiTrace();
         }

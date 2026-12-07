@@ -410,54 +410,15 @@ function sanitizeImageUrlForApi(url) {
 const UNSUPPORTED_IMAGE_PLACEHOLDER = '（图片格式不受模型接口支持，已省略；仅支持 png/jpeg/gif/webp）';
 
 /**
- * 上游明确拒绝图片时的文字说明。与「格式闸门」不同：这张图已经发出去了，说明接口
- * 判定它不可用（中转截断、远端 URL 抓到的不是图、上游不认某种容器…）。必须让模型
- * 知道「这张图没看成」，否则它会继续把没见过的画面当事实来源。
- */
-const REJECTED_IMAGE_PLACEHOLDER =
-  '（图片被模型接口拒绝，本轮已省略。该接口只接受完整可解码的 png/jpeg/gif/webp；' +
-  '如需查看，请让用户压缩或转为 png/jpeg 后重发）';
-
-/**
- * 上游把「图片不合规」当整轮错误打回时的文案特征。
- * 各中转措辞不一（unsupported image / invalid image / unsupported media type / image data rejected），
- * 但只要 HTTP 400 / 415 命中这些词，就属于「丢图重发即可继续」的一类；
- * 其它 400（参数错、额度、审核…）照旧上抛，不做自愈。
+ * 「上游拒图 → 摘图重发一次」的判定与修复**不在这里**。
  *
- * `image data rejected` / `replace the image` 来自实测的一条中转文案：
- * `{"code":11135,"msg":"Please start a new conversation, replace the image, and try again."}`
- * —— 措辞里既没有 unsupported 也没有 invalid image，过去整轮直接失败（见
- * fitVisionShotToBudget 的注释：图太大就根本不该发出去，这是第二道兜底）。
+ * 活实现在内核：`crates/dieyun-runtime/src/agent/driver.rs` 的 `looks_like_image_reject`
+ * （`IMAGE_REJECT_SUBJECTS` / `IMAGE_REJECT_WORDS`）+ `ledger::drop_images`。
+ * 这里原有的 `isLlmImageRejectedError` / `parseRejectedImageMessageIndices` /
+ * `dropRejectedChatImagesForApi` 三个 Node 帮手在自愈搬进内核之后就没有生产消费者了，
+ * 只被单测引用 —— 已删除（2026-12-05 模块化审查 item 4）。留着它们 = 同一份判定
+ * 两份实现：内核那份窄词表读不出实测文案 `replace the image`，而这份更全的却不在路径上。
  */
-const IMAGE_REJECT_ERROR_RE =
-  /unsupported image|invalid image|unsupported media type|unsupported media|image format|image data rejected|replace the image|image (?:is )?too large|image size|image dimensions/i;
-
-/** 是否为「图片被上游拒绝」类错误（HTTP 400/415 + 图片文案）。 */
-function isLlmImageRejectedError(err) {
-  if (!err) return false;
-  const msg = String(err.message || err);
-  const status = Number(err.statusCode) || 0;
-  const m = msg.match(/\bHTTP\s+(\d{3})\b/i);
-  const code = status || (m ? Number(m[1]) : 0);
-  if (code && code !== 400 && code !== 415) return false;
-  return IMAGE_REJECT_ERROR_RE.test(msg);
-}
-
-/**
- * 从上游错误文案里解析被拒图片所在的 message 下标。
- * 上游路径写作 `.messages[27].image[0]` / `.messages[27].content[0]`（也有点号写法）；
- * 解析不到时返回空数组，调用方应理解为「定位不到 → 整轮丢图」。
- */
-function parseRejectedImageMessageIndices(message) {
-  const out = new Set();
-  const re = /messages\s*(?:\[\s*(\d+)\s*\]|\.\s*(\d+))\s*\.\s*(?:content|image)\b/gi;
-  let m;
-  while ((m = re.exec(String(message || '')))) {
-    const idx = Number(m[1] != null ? m[1] : m[2]);
-    if (Number.isInteger(idx) && idx >= 0) out.add(idx);
-  }
-  return [...out];
-}
 
 /**
  * content part 是否为图片。
@@ -494,8 +455,8 @@ function chatImagePartUrl(part) {
 
 /**
  * 统一遍历出站 body 的图片 part，按 decide 的返回值改写。
- * 「格式闸门」（sanitizeChatBodyImagesForApi）与「上游已拒绝」修复
- * （dropRejectedChatImagesForApi）共用这一份遍历，避免两边对 part 形状的判定漂移。
+ * 「格式闸门」（sanitizeChatBodyImagesForApi）用它遍历；part 形状判定只此一份，
+ * 免得闸门与计费（token-estimate）对「哪些 part 算图」各有一套。
  *
  * decide(part, { messageIndex, url }) 返回：
  * - `null` / 原 part：原样保留；
@@ -555,35 +516,6 @@ function sanitizeChatBodyImagesForApi(body) {
     }
     return { ...part, url: safe };
   });
-}
-
-/**
- * 「上游已拒绝」修复闸：把图片 part 换成文字说明，让同一轮请求丢图后能原样重发。
- *
- * 与 sanitizeChatBodyImagesForApi 的分工：那道闸只能看出「声明/字节是否合法」，
- * 看不出上游自己的判定（中转截断、远端 http URL 抓到的不是图、上游不认某种容器）。
- * 这类图每轮重发都会把整轮请求打成 HTTP 400，只能在收到 400 后按需丢弃。
- *
- * @param {object} body 出站 chat body（原地修改 messages）
- * @param {{ messageIndices?: number[], placeholder?: string }} [opts]
- *   `messageIndices` 缺省 = 丢弃所有消息里的图片；给数组则只丢这些下标的消息。
- * @returns {{ dropped: number }} 被降级为文字说明的图片数
- */
-function dropRejectedChatImagesForApi(body, opts = {}) {
-  const only = Array.isArray(opts.messageIndices)
-    ? new Set(opts.messageIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0))
-    : null;
-  const text =
-    typeof opts.placeholder === 'string' && opts.placeholder
-      ? opts.placeholder
-      : REJECTED_IMAGE_PLACEHOLDER;
-  let dropped = 0;
-  mapChatImages(body, (part, { messageIndex }) => {
-    if (only && !only.has(messageIndex)) return null;
-    dropped += 1;
-    return { type: 'text', text };
-  });
-  return { dropped };
 }
 
 function isMutatingAgentToolName(name) {
@@ -874,7 +806,6 @@ const SHARED_EXPORTS = {
   FILE_PATH_KEYED_WRITE_TOOL_NAMES,
   BROWSER_MUTATING_PREFIXES,
   VISION_IMAGE_MIME,
-  REJECTED_IMAGE_PLACEHOLDER,
   normalizeVisionImageMime,
   sniffImageMimeFromBytes,
   sniffVisionImageMime,
@@ -884,9 +815,6 @@ const SHARED_EXPORTS = {
   // 图片 part 形状判定的单一来源：计费（token-estimate.js）与出站闸门共用同一套形状，
   // 否则会出现「闸门拦下了、账本还把 base64 当正文算」这种两边不认同一件事的漂移。
   isChatImagePart,
-  isLlmImageRejectedError,
-  parseRejectedImageMessageIndices,
-  dropRejectedChatImagesForApi,
   isMutatingAgentTool: isMutatingAgentToolName,
   PERMISSION_GATED_TOOLS,
   permissionGateBlockMessage,

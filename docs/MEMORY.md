@@ -233,7 +233,7 @@ external content + 三个触发器（`messages_fts_ai/ad/au`）维护增删改�
 | `memory.session_create` / `session_get` / `session_archive` / `session_delete` | 会话生命周期 |
 | `memory.session_workspace_set` | 绑定工作空间 |
 | `memory.touch_session` / `session_set_title` | 活跃时间 / 标题（§10） |
-| `memory.message_append` / `messages_recent` / `messages_after` / `messages_older` / `messages_delete_turn` / `messages_clear` | 消息账本 |
+| `memory.message_append` / `messages_recent` / `messages_after` / `messages_older` / `messages_delete_turn` | 消息账本。`messages_delete_turn`（撤回一轮）**删之前必须先留档**：被删的原文整段写进 `compaction_archives.folded_text`（标记 `summary.kind = turn_delete`），返回 `archivedId`；留档失败则整次撤回失败（宁可没撤成，也不要原文没了）。留档**不写 `summary` 文本**、也不进 `recent_compaction_archives`（那个读口只给「上一轮压缩背景」，让撤回归档冒充压缩摘要会把假事实写进系统提示并挤掉真摘要）；检索口 `memory.compaction_folded` 会带 `kind`，Node 侧映射成 `retracted` 与 `folded` 区分。裸 `DELETE FROM messages` 会让会话变成「有标题、0 条消息」——用户原话不可恢复（2026-12-05 BUG-7）。`messages_clear`（Gateway 与 Rust 都）**已删除**：它那条臂语义是「删整个会话」，容易接到「清空对话」上误伤，清空消息请用 `messages_delete_turn`、删会话用 `session_delete` |
 | `memory.long_add` | 追加长期记忆（**唯一生产调用方是归纳器**）。**写入侧策略只在这里**：近重复合并（cosine ≥ 0.92）+ 归纳低价值闸（`source` 含 `consolidation` 且 importance < 3 → 不落库） |
 | `memory.long_recent` | 最近 N 条（按 scope 过滤） |
 | `memory.long_recall` | 召回：语义 → 关键词 → 最近（§5.2） |

@@ -48,6 +48,7 @@ const agentSystemPrompt = require('../../agent/agent-system-prompt');
 const reviewerJson = require('../../agent/reviewer-json');
 const llmRequest = require('../../agent/llm-request');
 const llmChannel = require('../../agent/llm-channel');
+const thinkingEffort = require('../../agent/thinking-effort');
 const llmReconnectRetry = require('../../llm-reconnect-retry');
 const tokenEstimate = require('../../agent/token-estimate');
 const reasoningBackfill = require('../../agent/reasoning-backfill');
@@ -213,6 +214,12 @@ register('DieyunLlmRequest', { ...llmRequest, LlmRequest: llmRequest }, {
 // 只镜像一个命名空间全局 LlmChannel，避免 getChannelPolicy / classifyDelta 这类通用名污染 window。
 register('DieyunLlmChannel', { ...llmChannel, LlmChannel: llmChannel }, {
   compat: ['LlmChannel']
+});
+
+// 思考档位（reasoning_effort）的唯一来源：档位集合 / 归一化 / 上行字段名。
+// Main（rust-loop-runner 下发）直接 require；Renderer 的 composer 档位菜单读这里的兼容全局。
+register('DieyunThinkingEffort', { ...thinkingEffort, ThinkingEffort: thinkingEffort }, {
+  compat: ['ThinkingEffort']
 });
 
 // LLM 重连重试的**循环与退避**唯一来源（src/llm-reconnect-retry.js）。

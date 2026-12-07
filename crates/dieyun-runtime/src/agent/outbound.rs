@@ -33,7 +33,7 @@ pub fn reasoning_placeholder() -> &'static str {
 }
 
 /// 一次出站请求的形状参数（全部来自宿主：能力表与本次调用方式）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct OutboundSpec {
     /// 这一轮要不要流式（传输语义，唯一作者也在这里）。
     pub stream: bool,
@@ -41,6 +41,9 @@ pub struct OutboundSpec {
     pub echo_reasoning: bool,
     /// 本轮请求是否带 tools —— DeepSeek 思考模式的硬校验条件（带 tools 就必须回传）。
     pub has_tools: bool,
+    /// 思考档位的上行拼写（`None` / 空 = 不发该字段，上游用它自己的默认）。
+    /// 值由宿主 `thinking-effort.js` 归一：这里**不解释档位语义**，只落到请求体。
+    pub reasoning_effort: Option<String>,
 }
 
 impl OutboundSpec {
@@ -49,12 +52,24 @@ impl OutboundSpec {
             stream,
             echo_reasoning,
             has_tools,
+            reasoning_effort: None,
         }
+    }
+
+    /// 宿主声明了思考档位时挂上（`None` / 空串 = 不发送，与改造前一致）。
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        self
     }
 }
 
+/// 上游请求体里的思考档位字段名（OpenAI 兼容 chat/completions 口径）。
+const REASONING_EFFORT_FIELD: &str = "reasoning_effort";
+
 /// 账本 messages → 上游请求体。**这是唯一的投影入口**。
-pub fn project_body(body: &mut Value, spec: OutboundSpec) {
+pub fn project_body(body: &mut Value, spec: &OutboundSpec) {
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -63,6 +78,13 @@ pub fn project_body(body: &mut Value, spec: OutboundSpec) {
     }
     if matches!(obj.get("tools"), Some(Value::Array(tools)) if tools.is_empty()) {
         obj.remove("tools");
+    }
+    // 思考档位只在这一处落请求体（别在 llm.rs / 宿主再写第二份）。
+    if let Some(effort) = spec.reasoning_effort.as_deref() {
+        obj.insert(
+            REASONING_EFFORT_FIELD.to_string(),
+            Value::String(effort.to_string()),
+        );
     }
     apply_transport(obj, spec.stream);
 }
@@ -79,7 +101,7 @@ pub fn apply_transport(obj: &mut serde_json::Map<String, Value>, stream: bool) {
 }
 
 /// 逐条投影：剥账本内部字段 + 归一化思考回传。
-pub fn project_messages(messages: &mut [Value], spec: OutboundSpec) {
+pub fn project_messages(messages: &mut [Value], spec: &OutboundSpec) {
     for message in messages.iter_mut() {
         let Some(obj) = message.as_object_mut() else {
             continue;
@@ -141,7 +163,7 @@ mod tests {
         let mut body = json!({ "messages": [
             msg("assistant", json!({ "synthetic": true, "content": "已达轮次上限" }))
         ]});
-        project_body(&mut body, OutboundSpec::new(false, false, false));
+        project_body(&mut body, &OutboundSpec::new(false, false, false));
         assert!(body["messages"][0].get("synthetic").is_none());
     }
 
@@ -152,7 +174,7 @@ mod tests {
         let mut body = json!({ "messages": [
             msg("assistant", json!({ "reasoning": " 先看文件 ", "content": "结论" }))
         ], "tools": [{ "type": "function" }] });
-        project_body(&mut body, OutboundSpec::new(false, false, true));
+        project_body(&mut body, &OutboundSpec::new(false, false, true));
         let m = &body["messages"][0];
         assert_eq!(m["reasoning_content"], json!("先看文件"));
         assert!(m.get("reasoning").is_none(), "账本字段不许上行");
@@ -164,7 +186,7 @@ mod tests {
         let mut body = json!({ "messages": [
             msg("assistant", json!({ "tool_calls": [{ "id": "c1" }] }))
         ]});
-        project_body(&mut body, OutboundSpec::new(false, false, true));
+        project_body(&mut body, &OutboundSpec::new(false, false, true));
         let filled = body["messages"][0]["reasoning_content"]
             .as_str()
             .unwrap_or_default();
@@ -178,7 +200,7 @@ mod tests {
         let mut body = json!({ "messages": [
             msg("assistant", json!({ "reasoning": "想了点事" }))
         ]});
-        project_body(&mut body, OutboundSpec::new(false, false, false));
+        project_body(&mut body, &OutboundSpec::new(false, false, false));
         let m = &body["messages"][0];
         assert!(m.get("reasoning_content").is_none());
         assert!(m.get("reasoning").is_none());
@@ -188,7 +210,7 @@ mod tests {
     #[test]
     fn echo_reasoning_forces_the_field() {
         let mut body = json!({ "messages": [msg("assistant", json!({ "reasoning": "r" }))] });
-        project_body(&mut body, OutboundSpec::new(false, true, false));
+        project_body(&mut body, &OutboundSpec::new(false, true, false));
         assert_eq!(body["messages"][0]["reasoning_content"], json!("r"));
     }
 
@@ -196,7 +218,7 @@ mod tests {
     #[test]
     fn empty_tools_array_is_dropped() {
         let mut body = json!({ "messages": [], "tools": [] });
-        project_body(&mut body, OutboundSpec::new(false, false, false));
+        project_body(&mut body, &OutboundSpec::new(false, false, false));
         assert!(body.get("tools").is_none());
     }
 
@@ -204,17 +226,47 @@ mod tests {
     #[test]
     fn transport_fields_ask_for_usage() {
         let mut body = json!({ "messages": [] });
-        project_body(&mut body, OutboundSpec::new(true, false, false));
+        project_body(&mut body, &OutboundSpec::new(true, false, false));
         assert_eq!(body["stream"], json!(true));
         assert_eq!(body["stream_options"]["include_usage"], json!(true));
 
         let mut plain = json!({ "messages": [] });
-        project_body(&mut plain, OutboundSpec::new(false, false, false));
+        project_body(&mut plain, &OutboundSpec::new(false, false, false));
         assert!(plain.get("stream_options").is_none());
 
         let mut explicit = json!({ "messages": [], "stream_options": { "include_usage": false } });
-        project_body(&mut explicit, OutboundSpec::new(true, false, false));
+        project_body(&mut explicit, &OutboundSpec::new(true, false, false));
         assert_eq!(explicit["stream_options"]["include_usage"], json!(false));
+    }
+
+    /// 思考档位：宿主给了拼写就并进请求体；没给 / 给空串就**一个键都不加**（改造前一致）。
+    #[test]
+    fn reasoning_effort_is_projected_only_when_declared() {
+        let mut body = json!({ "messages": [] });
+        project_body(
+            &mut body,
+            &OutboundSpec::new(false, false, false).with_reasoning_effort(Some("high".into())),
+        );
+        assert_eq!(body["reasoning_effort"], json!("high"));
+
+        let mut none = json!({ "messages": [] });
+        project_body(
+            &mut none,
+            &OutboundSpec::new(false, false, false).with_reasoning_effort(Some("none".into())),
+        );
+        assert_eq!(none["reasoning_effort"], json!("none"));
+
+        // 缺省 / 空串 / 纯空白 → 不发送该字段（老路径与「默认档」都是这条）
+        let mut absent = json!({ "messages": [] });
+        project_body(&mut absent, &OutboundSpec::new(false, false, false));
+        assert!(absent.get("reasoning_effort").is_none());
+
+        let mut blank = json!({ "messages": [] });
+        project_body(
+            &mut blank,
+            &OutboundSpec::new(false, false, false).with_reasoning_effort(Some("   ".into())),
+        );
+        assert!(blank.get("reasoning_effort").is_none());
     }
 
     /// 递归收集「前后两份 body 之间被改动的路径」（新增 / 删除 / 值变化都算）。
@@ -276,7 +328,7 @@ mod tests {
         });
         let before = body.clone();
         // 带 tools 的流式请求：思考要回传（has_tools=true）、传输字段要落
-        project_body(&mut body, OutboundSpec::new(true, false, true));
+        project_body(&mut body, &OutboundSpec::new(true, false, true));
 
         let mut touched = Vec::new();
         changed_paths(&before, &body, String::new(), &mut touched);

@@ -21,8 +21,11 @@
   自己调 `subagent` / `subagent_fork` 决定；每个子级是独立 Session + 独立 Agent loop，有自己的
   system prompt、工具 scope、inbox、KV 前缀与上下文预算，可以继续、可以 steer、可以中断。
 - 叠云有编排器。写类并行由 Rust `PlannerRunManager` 的阶段机从一份 plan JSON 自动派生
-  （`Plan → Explore → Workers →(BestOfN)→ Review → Retry/Synthesize → Done`），模型看不见也拨不动；
+  （`Plan →(Explore)→ Workers →(BestOfN)→ Review → Retry/Synthesize → Done`），模型看不见也拨不动；
   模型唯一能自己派的，是**只读**研究子 Agent（深度恒 1，工具集就是 Explore 白名单）。
+- 「要不要进编排器」由**模型自己**决定（工具 `fan_out`：读到足够事实后判出「剩下 ≥2 个彼此独立、
+  都要改文件或跑命令的交付物」才调）。开跑前没有单独的判定器 —— 那道「每轮先问一次侧模型要不要拆」
+  的前置路由已删除（每轮多一次 5–7s 往返，240 轮实测只有 2 轮判「拆」、43% 连 JSON 都没吐出来）。
 
 一句话：**DSH 让模型决定并行度（服务只保证准入），叠云让计划决定并行度（模型只做局部决策）。**
 
@@ -33,7 +36,7 @@
 | 维度 | DSH | 叠云 |
 |---|---|---|
 | 子 Agent 是什么 | 独立 Session + 独立 agent loop（`agents.create` / `resume`） | 同一次父运行里的另一次 `agent.run`（独立账本/独立流），无 session 概念 |
-| 谁决定派生 | 模型按需调工具 | 写类 worker：Rust 阶段机按 plan 派生；只读调研：模型调 `subagent` |
+| 谁决定派生 | 模型按需调工具 | **要不要进编排器**：模型调 `fan_out`；**进去之后的并行度**：Rust 阶段机按 plan 派生（单执行器计划会被判「没有并行空间」并退回普通循环）；只读调研：模型调 `subagent` |
 | 上下文传递 | spawn = 空历史自包含 prompt；fork = 父日志到末个 `turn/end` 的一次性前缀快照 | 只传 `instruction / expectedOutput / planSummary / 探索笔记 / 本 worker 前序摘要`，不传完整对话 |
 | 回传 | 「结算通知」一条 user-role 消息进父 inbox | 一次性结构化结果（摘要截断 `subagentSummaryMaxChars`） |
 | 追 / 双向 | `send_message` steer、`list_agents`、`wait_agent`、`interrupt_agent`；continuable 会话可冷恢复 | `continueFrom` 在本轮内存 LRU 内续问；`subagent_status` 查「还能追问谁」；**无中途 steer** |

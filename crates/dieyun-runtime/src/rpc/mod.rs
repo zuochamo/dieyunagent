@@ -256,6 +256,14 @@ pub(crate) fn drive_spec(params: &Value) -> Result<crate::agent::driver::DriveSp
             .get("echoReasoning")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+        // 思考档位（`reasoning_effort`）：值由 Node `thinking-effort.js` 归一，
+        // 这里只去空白、空串当「不发」。形状（拼写）不在内核发明。
+        reasoning_effort: params
+            .get("reasoningEffort")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 32)
+            .map(str::to_string),
     })
 }
 

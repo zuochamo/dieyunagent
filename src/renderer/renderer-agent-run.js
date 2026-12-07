@@ -1,4 +1,4 @@
-/* global sessionActiveRuns, currentSessionId, loopApi, settings, gwState, chatCompletionWithToolsViaRust, requireAgentRuntime, runPlannerPipelineViaMain, fetchChatCompletion, emitAgentRunEvent, AGENT_RUN_EVENT_TYPES, getSessionAbortSignal, throwIfAgentAborted, waitForAgentAbortable, createAgentAbortError, renderAssistantBubbleContent, applyContextCompaction, noteContextCompaction, getEffectiveInputBudget, getAgentToolCallLimit, getAgentMaxRounds, pauseAgentForToolLimit, pauseAgentForNetworkDisconnect, shouldPauseForNetworkDisconnect, clearAgentContinueState, setAgentContinueState, showAgentToast, formatToolArgsBrief, summarizeToolResult, reprojectContinueLoopMessages, refreshTurnRideFromArchive, scheduleArtifactsUiRefresh, schedulePlanWorktreeChangesRefresh, renderChangesPane, trackArtifactsFromTrace, maybeSaveRunningTraceCheckpoint, setSessionLastTrace, setAgentExecutionContext, createTraceRunId, updateSessionRunProgress, mergeTraceSegments, getSessionChangeRowsForAgent */
+/* global sessionActiveRuns, currentSessionId, loopApi, settings, gwState, chatCompletionWithToolsViaRust, requireAgentRuntime, runPlannerPipelineViaMain, fetchChatCompletion, emitAgentRunEvent, AGENT_RUN_EVENT_TYPES, getSessionAbortSignal, throwIfAgentAborted, waitForAgentAbortable, createAgentAbortError, renderAssistantBubbleContent, applyContextCompaction, noteContextCompaction, getEffectiveInputBudget, getAgentToolCallLimit, getAgentMaxRounds, pauseAgentForToolLimit, pauseAgentForNetworkDisconnect, shouldPauseForNetworkDisconnect, clearAgentContinueState, setAgentContinueState, showAgentToast, formatToolArgsBrief, summarizeToolResult, reprojectContinueLoopMessages, refreshTurnRideFromArchive, scheduleArtifactsUiRefresh, schedulePlanWorktreeChangesRefresh, renderChangesPane, trackArtifactsFromTrace, maybeSaveRunningTraceCheckpoint, setSessionLastTrace, setAgentExecutionContext, createTraceRunId, updateSessionRunProgress, mergeTraceSegments, getSessionChangeRowsForAgent, AgentRoundText, beginPlanWorktreeTracking */
 'use strict';
 
 async function reprojectContinueFromBody(continueFrom, payload, runOpts, runSessionId) {
@@ -131,7 +131,7 @@ async function runAgentCompletion(payload, tools, placeholderEl, runOpts = {}) {
       toolOpts.toolFingerprintHistory = continueFrom.toolFingerprintHistory;
     }
 
-    let result;
+    let result = null;
     const resumeCheckpoint = runOpts.allowPlannerResume
       ? getPendingResumeCheckpoint(runSessionId)
       : null;
@@ -140,6 +140,11 @@ async function runAgentCompletion(payload, tools, placeholderEl, runOpts = {}) {
 
     const usePlanner =
       !runOpts.suppressPlanner && (runOpts.forcePlanner || !!resumeCheckpoint);
+    // planner 在**拆解完就能收手**：计划里所有子任务落在同一个执行器上时没有可并行的
+    // 独立交付物，它只会在冷启动副本里把同样串行的活再做一遍。那时它返回
+    // `plannerFallback`，这里接着跑**同一个循环**（用户看到的仍是一轮），
+    // 拆解那几张卡合并进最终 trace。
+    let plannerAbandonedTrace = [];
     if (usePlanner) {
       throwIfAgentAborted(runOpts.signal);
       if (typeof runPlannerPipelineViaMain !== 'function') {
@@ -161,7 +166,7 @@ async function runAgentCompletion(payload, tools, placeholderEl, runOpts = {}) {
             model: payload?.model,
             contextTierId: runContextTierId,
             resumeFromRunId: resumeCheckpoint?.runId || null,
-            // 侧模型为什么判「要拆」：写进思考区第一张卡（结论 + 判定模型思考原文）
+            // 为什么这一轮走 planner（模型在循环里调了 `fan_out` 的原话）：写进思考区第一张卡
             plannerRouteReason: runOpts.plannerRouteReason || '',
             plannerRouteThinking: runOpts.plannerRouteThinking || '',
             plannerRoutePhase: runOpts.plannerRoutePhase || '',
@@ -170,13 +175,27 @@ async function runAgentCompletion(payload, tools, placeholderEl, runOpts = {}) {
         ),
         runOpts.signal
       );
-    } else {
+      if (result && result.plannerFallback) {
+        plannerAbandonedTrace = Array.isArray(result.trace) ? result.trace.slice() : [];
+        result = null;
+      }
+    }
+    if (!result) {
       throwIfAgentAborted(runOpts.signal);
       if (typeof chatCompletionWithToolsViaRust !== 'function') {
         throw new Error('Rust agent loop IPC 不可用');
       }
+      // 从 planner 退回的这一轮**不再给 fan_out**：拆解已经判过「没有并行空间」，
+      // 再让它调一次只会多烧一轮（宿主也不会为同一次请求再起 planner）。
+      const fanOutName =
+        typeof AgentRoundText !== 'undefined' && AgentRoundText.FAN_OUT_TOOL_NAME
+          ? AgentRoundText.FAN_OUT_TOOL_NAME
+          : 'fan_out';
+      const loopTools = plannerAbandonedTrace.length
+        ? tools.filter((t) => String(t?.function?.name || '') !== fanOutName)
+        : tools;
       result = await waitForAgentAbortable(
-        chatCompletionWithToolsViaRust(payload, tools, {
+        chatCompletionWithToolsViaRust(payload, loopTools, {
           ...toolOpts,
           runId: checkpointRunId,
           hasImages: !!runOpts.hasImages,
@@ -184,6 +203,9 @@ async function runAgentCompletion(payload, tools, placeholderEl, runOpts = {}) {
         }),
         runOpts.signal
       );
+      if (plannerAbandonedTrace.length && Array.isArray(result?.trace)) {
+        result = { ...result, trace: mergeTraceSegments(plannerAbandonedTrace, result.trace) };
+      }
     }
 
     // 撞上用尽（轮次 / 工具段）就交回用户：「继续」= 再给同样额度。

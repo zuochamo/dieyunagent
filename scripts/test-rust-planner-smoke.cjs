@@ -24,7 +24,7 @@ function coreBinaryPath() {
 
 function startMockLlm() {
   /** 汇总轮的模式：`content` = 正常回正文；`reasoning-only` = 只回思考（复现 2026-11-19 空气泡） */
-  const state = { synthesize: 'content', exploreDispatchesSubagent: 0, requests: [], twoTasksOneWorker: false };
+  const state = { synthesize: 'content', exploreDispatchesSubagent: 0, requests: [], twoTasksOneWorker: false, singleWorkerPlan: false };
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       let body = '';
@@ -48,19 +48,33 @@ function startMockLlm() {
           const isReview = sys.includes('规划师（验收）');
           const isResearchChild = sys.includes('只读调研子 Agent');
           if (isPlan) {
+            // **两个执行器**才走 planner：计划里只有一个 worker 时，`rust-planner-runner.js`
+            // 会在拆解完就收手（没有可并行写入的独立交付物 → 退回普通循环），
+            // 那样整条管线（worker / 验收 / 汇总）根本不会跑，这里的断言也就没东西可验。
+            const readPkg = `用 fs_read_file 读取 ${path.join(process.cwd(), 'package.json')} 并返回 name 字段`;
+            const subtasks = [
+              {
+                id: 'A1',
+                worker: 'A',
+                agentType: 'shell',
+                title: '读 package.json',
+                instruction: readPkg,
+                expectedOutput: '项目名'
+              },
+              {
+                id: 'B1',
+                worker: 'B',
+                agentType: 'shell',
+                title: '另一路再读一次',
+                instruction: readPkg,
+                expectedOutput: '项目名'
+              }
+            ];
             reply = JSON.stringify({
               planSummary: 'smoke test',
               todos: ['执行', '验证'],
-              subtasks: [
-                {
-                  id: 'A1',
-                  worker: 'A',
-                  agentType: 'shell',
-                  title: '读 package.json',
-                  instruction: `用 fs_read_file 读取 ${path.join(process.cwd(), 'package.json')} 并返回 name 字段`,
-                  expectedOutput: '项目名'
-                }
-              ]
+              // 「只有一个执行器」的情形用 `singleWorkerPlan` 造：planner 必须据此收手。
+              subtasks: state.singleWorkerPlan ? subtasks.slice(0, 1) : subtasks
             });
           } else if (isResearchChild) {
             // 研究子 Agent 自己的一轮：给一句结论即可
@@ -110,12 +124,16 @@ function startMockLlm() {
         } catch {
           // ignore
         }
-        // 回归（2026-11-19）：同一执行器两个子任务 —— 把计划复制成两条，用来钉「共用一段对话」
+        // 回归（2026-11-19）：同一执行器两个子任务 —— 给执行器 A 再加一刀，用来钉「共用一段对话」。
+        // 计划里仍有执行器 B（两个执行器才走 planner），所以它验的是「A 的两刀共用对话、B 另起一段」。
         if (state.twoTasksOneWorker && reply && reply.startsWith('{')) {
           try {
             const p = JSON.parse(reply);
-            if (Array.isArray(p.subtasks) && p.subtasks.length === 1) {
-              p.subtasks.push({ ...p.subtasks[0], id: 'A2' });
+            const first = Array.isArray(p.subtasks)
+              ? p.subtasks.find((s) => s && s.worker === 'A') || p.subtasks[0]
+              : null;
+            if (first && !p.subtasks.some((s) => s && s.id === 'A2')) {
+              p.subtasks.push({ ...first, id: 'A2', title: `${first.title}（第二刀）` });
               reply = JSON.stringify(p);
             }
           } catch {
@@ -284,41 +302,67 @@ async function main() {
   assertSummaryUnwritten(leaked.trace);
   console.log('OK 汇总轮正文是工具调用标记 → 不冒充成功，按「未成文」交付');
 
-  // 回归（2026-11-19/20）：开关只代表「允许」，真正拍板的是侧模型（`planner-router`）——
-  // 判定（结论 + 理由 + 判定模型思考）必须进思考区**第一张卡**，否则用户看到 3 路执行器时
-  // 无法判断是不是判定器判的，也无从复盘误判。
+  // 回归（2026-11-19/20，2026-12-07 改口径）：planner 的唯一入口是模型在普通循环里调
+  // `fan_out`（剩下的事 ≥2 个独立交付物）；宿主把它这次要求的**原话**（理由 + 判定思考原文）
+  // 写进思考区**第一张卡**，否则用户看到几路执行器时无法判断是模型自己要求的，也无从复盘误判。
+  // 「开跑前先问一次侧模型要不要拆」那道前置判定已整体删除（每轮多一次 5–7s 的 LLM 往返，
+  // 且 240 轮实测里 43% 拿不到可用 JSON、只有 2 轮判「拆」）。
   mockLlm.state.synthesize = 'content';
+  mockLlm.state.requests = [];
   const routed = await runOnce('读取 package.json 项目名', {
+    plannerRoutePhase: '调度 · 中途改道',
     plannerRouteReason: '三处独立产物，可并行',
     plannerRouteThinking: '三个文件互不依赖，改完各自能自检'
   });
   const first = (routed.trace || [])[0];
-  if (!first || String(first.phase || '') !== '调度 · 侧模型判定') {
+  if (!first || String(first.phase || '') !== '调度 · 中途改道') {
     throw new Error(
-      `判定卡必须是思考区第一张，实际首张：${JSON.stringify(first && first.phase)}`
+      `改道卡必须是思考区第一张，实际首张：${JSON.stringify(first && first.phase)}`
     );
   }
   if (!String(first.thought || '').includes('三处独立产物，可并行')) {
-    throw new Error(`判定理由要原样写出来，实际：${JSON.stringify(first.thought)}`);
+    throw new Error(`改道理由要原样写出来，实际：${JSON.stringify(first.thought)}`);
   }
   if (!String(first.fullThought || '').includes('三个文件互不依赖')) {
-    throw new Error(`判定模型的思考必须能展开看到，实际：${JSON.stringify(first.fullThought)}`);
+    throw new Error(`判定思考必须能展开看到，实际：${JSON.stringify(first.fullThought)}`);
   }
-  console.log('OK 侧模型判定（结论 + 思考）进思考区第一张卡');
+  // 从模型自己要求改道进来的这一轮**不再跑只读勘察**：主循环已经读过代码、
+  // 才判出「剩下 ≥2 个独立交付物」，再跑一遍就是把同一份调研做第二遍（实测每轮多花几分钟）。
+  const handoffExploreReqs = (mockLlm.state.requests || []).filter((r) =>
+    String((r.messages && r.messages[0] && r.messages[0].content) || '').includes('Explore 子 Agent')
+  );
+  if (handoffExploreReqs.length) {
+    throw new Error(`从 fan_out 进来的这一轮不许再跑只读勘察，实际 ${handoffExploreReqs.length} 次`);
+  }
+  console.log('OK 改道理由（结论 + 思考）进思考区第一张卡，且不再重复勘察');
 
-  // 回归（2026-11-20）：**中途改道**（模型跑到一半调 `fan_out`）用的是另一个 phase ——
-  // 「开跑前判定器判的」和「跑到一半模型自己要求的」责任方不同，必须能分开看。
-  const handedOff = await runOnce('读取 package.json 项目名', {
-    plannerRoutePhase: '调度 · 中途改道',
-    plannerRouteReason: '模型执行途中要求改道：三处文件互不依赖'
-  });
-  const handoffFirst = (handedOff.trace || [])[0];
-  if (!handoffFirst || String(handoffFirst.phase || '') !== '调度 · 中途改道') {
-    throw new Error(
-      `中途改道的卡片要有自己的 phase，实际首张：${JSON.stringify(handoffFirst && handoffFirst.phase)}`
-    );
+  // 回归（2026-12-07）：计划里只有**一个执行器**时 planner 必须收手 —— 没有可并行写入的
+  // 独立交付物，跑下去只是把同样串行的活搬进一份冷启动副本，再额外付验收/汇总与一次合并
+  // （2026-12-01、12-02 两轮真实 run 的子任务全部落在执行器 A，墙钟只长不短）。
+  mockLlm.state.singleWorkerPlan = true;
+  mockLlm.state.requests = [];
+  const single = await runOnce('读取 package.json 项目名');
+  mockLlm.state.singleWorkerPlan = false;
+  if (!single || !single.plannerFallback) {
+    throw new Error('单执行器计划必须返回 plannerFallback（把这一轮交回普通循环）');
   }
-  console.log('OK 中途改道的卡片与开跑前判定分开');
+  const singlePhases = (single.trace || []).map((t) => t.phase || '');
+  if (!singlePhases.some((p) => p.includes('放弃并行'))) {
+    throw new Error(`收手必须留一张「放弃并行」的卡，实际阶段：${singlePhases.join(' → ')}`);
+  }
+  const singleWorkerReqs = (mockLlm.state.requests || []).filter((r) =>
+    String((r.messages && r.messages[0] && r.messages[0].content) || '').includes('你是执行器')
+  );
+  if (singleWorkerReqs.length) {
+    throw new Error(`单执行器计划不许再起 worker，实际 ${singleWorkerReqs.length} 段`);
+  }
+  const singleReviewReqs = (mockLlm.state.requests || []).filter((r) =>
+    String((r.messages && r.messages[0] && r.messages[0].content) || '').includes('规划师（验收）')
+  );
+  if (singleReviewReqs.length) {
+    throw new Error(`单执行器计划不许再进验收，实际 ${singleReviewReqs.length} 次`);
+  }
+  console.log('OK 单执行器计划 → 拆解后收手：不建副本、不验收、不汇总');
 
   // 回归（2026-11-19）：explore 作为**协调者**必须能派只读研究子 Agent。
   // 以前 planner 自己传 `subagentDepth: 1`，与默认 `subagentMaxDepth: 1` 相撞 →
@@ -362,16 +406,22 @@ async function main() {
 
   // 回归（2026-11-19）：同一执行器（worker）的多个子任务**共用一段对话** ——
   // 以前每个子任务各起一次 loop run：system / 已读文件全部重建，第二刀会把第一刀查过的东西重查一遍。
+  // 两路执行器并发跑，所以这里按「系统提示里写着 A2」定位那一段，不靠请求到达顺序。
   mockLlm.state.twoTasksOneWorker = true;
   mockLlm.state.requests = [];
   await runOnce('读取 package.json 项目名（同一执行器两个子任务）');
   const workerReqs = (mockLlm.state.requests || []).filter((r) =>
     String((r.messages && r.messages[0] && r.messages[0].content) || '').includes('你是执行器')
   );
-  if (workerReqs.length < 2) {
-    throw new Error(`同一执行器应有 2 段 worker 请求，实际 ${workerReqs.length}`);
+  if (workerReqs.length < 3) {
+    throw new Error(`两路执行器 + 同一执行器两个子任务应有 3 段 worker 请求，实际 ${workerReqs.length}`);
   }
-  const secondWorkerReq = workerReqs[1];
+  const secondWorkerReq = workerReqs.find((r) =>
+    String((r.messages && r.messages[0] && r.messages[0].content) || '').includes('A2')
+  );
+  if (!secondWorkerReq) {
+    throw new Error('没找到执行器 A 的第二个子任务请求（A2）');
+  }
   if (!Array.isArray(secondWorkerReq.messages) || secondWorkerReq.messages.length < 4) {
     throw new Error(`第二段 worker 请求必须带上第一段历史（消息数 ${secondWorkerReq.messages && secondWorkerReq.messages.length}）`);
   }

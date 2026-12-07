@@ -878,8 +878,10 @@ function updateWorkspaceLabel(ws) {
     // 这里不再硬编码一个在服务器上不成立的路径。
     const defaultWsPath =
       (typeof window !== 'undefined' && window.appDefaultWorkspacePath) || '~/.dieyun/workspace';
-    el.textContent = '默认 ' + defaultWsPath;
-    el.title = '未单独选择工作空间；文件工具默认写入 ' + defaultWsPath;
+    // 这一格和模型 id / 思考档位同属「技术面」，固定不翻译；只显示路径本身，
+    // 不前缀 `Default` —— 与绑定工作空间时显示路径的形状保持一致。
+    el.textContent = defaultWsPath;
+    el.title = `No workspace selected; file tools write to ${defaultWsPath} by default`;
     el.classList.remove('composer-workspace-ssh', 'composer-workspace-disconnected');
   }
   if (typeof touchAgentsMdForWorkspace === 'function' && ws && ws.workspacePath) {

@@ -1,6 +1,14 @@
 {
   "version": 1,
   "description": "dieyunagent module index for AI agents and test-agent-smoke.cjs",
+  "sourceRoots": [
+    "src",
+    "crates",
+    "types",
+    "test",
+    "scripts",
+    "examples"
+  ],
   "modules": [
     {
       "id": "renderer-chat",
@@ -851,6 +859,13 @@
       ]
     },
     {
+      "prefix": "src/agent/deliverable-media.js",
+      "tests": [
+        "test:unit",
+        "test:tool-bridge-handlers"
+      ]
+    },
+    {
       "prefix": "src/agent/agent-system-prompt.js",
       "tests": [
         "test:agent-system-prompt",
@@ -1119,6 +1134,13 @@
       ]
     },
     {
+      "prefix": "src/renderer/renderer-sessions-settings.js",
+      "tests": [
+        "check:renderer",
+        "test:unit"
+      ]
+    },
+    {
       "prefix": "src/agent/main-agent-tools.js",
       "tests": [
         "test:unit",
@@ -1285,6 +1307,14 @@
       "tests": [
         "check:renderer",
         "test:knowledge-maintainer"
+      ]
+    },
+    {
+      "prefix": "src/agent/agent-round-text.js",
+      "tests": [
+        "test:agent-round-text",
+        "test:rust-loop-runner",
+        "test:unit"
       ]
     },
     {
@@ -1542,7 +1572,8 @@
     {
       "prefix": "src/ssh/",
       "tests": [
-        "test:ssh-reconnect-targets"
+        "test:ssh-reconnect-targets",
+        "test:unit"
       ]
     },
     {
@@ -1975,6 +2006,12 @@
       ]
     },
     {
+      "prefix": "scripts/build-installer-ui.ps1",
+      "tests": [
+        "check:contracts"
+      ]
+    },
+    {
       "prefix": "scripts/pack-headless.cjs",
       "tests": [
         "test:unit"
@@ -2140,6 +2177,286 @@
         "test:unit",
         "test:worktree"
       ]
+    },
+    {
+      "prefix": "test/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/plans/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/index/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/remote/",
+      "tests": [
+        "test:unit",
+        "test:remote-pack"
+      ]
+    },
+    {
+      "prefix": "src/terminal/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/workspace/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/automation/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/codebase/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/graph/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/logs/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/session/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/tools/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/agents-md.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/agents-md-sections.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/agents-skills-migrate.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/app-paths.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/console-output-decoder.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/core-bridge-path.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/core-rpc-timeouts.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/deploy-config.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/dieyun-instructions.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/exec-limits.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/fs-atomic.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/gateway-file-log.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/json-file.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/llm-raw-tap.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/llm-stream-bridge.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/llm-usage-stats.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/logs-sources.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/main.js",
+      "tests": [
+        "test:main-shell"
+      ]
+    },
+    {
+      "prefix": "src/model-settings.js",
+      "tests": [
+        "test:unit",
+        "test:main-shell"
+      ]
+    },
+    {
+      "prefix": "src/openai-models.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/preload.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/secret-store.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/timeout.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "crates/dieyun-base/src/",
+      "tests": [
+        "cargo:test"
+      ]
+    },
+    {
+      "prefix": "crates/dieyun-runtime/src/",
+      "tests": [
+        "cargo:test"
+      ]
+    },
+    {
+      "prefix": "crates/dieyun-codebase/src/",
+      "tests": [
+        "cargo:test"
+      ]
+    },
+    {
+      "prefix": "crates/dieyun-memory/src/",
+      "tests": [
+        "cargo:test"
+      ]
+    },
+    {
+      "prefix": "src/main/",
+      "tests": [
+        "test:main-shell",
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/computer/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/pet/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/goals/",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/core-bridge.js",
+      "tests": [
+        "test:core-bridge",
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "src/model-settings-apply.js",
+      "tests": [
+        "test:unit"
+      ]
+    },
+    {
+      "prefix": "types/",
+      "tests": [
+        "verify:core-contracts"
+      ]
     }
   ],
   "suites": {
@@ -2216,6 +2533,7 @@
       "test:default-workspace-gc",
       "test:task-tier",
       "test:unit",
+      "check:shared-constants",
       "test:core-bridge",
       "test:local-gateway-smoke",
       "test:sandbox-policy",
@@ -2268,7 +2586,9 @@
       "check:renderer",
       "test:headless-desktop-turn",
       "test:headless-desktop-ui",
-      "test:alive"
+      "test:alive",
+      "verify:tool-validators",
+      "test:tool-args"
     ]
   }
 }

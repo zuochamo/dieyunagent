@@ -483,13 +483,18 @@ headless 的更新**走 apt**，不自建更新客户端：服务器上已有 ap
 「发现新版本 0.1.76；服务器版升级：sudo apt install dieyun-headless」。它**不会**替你装：
 真装要 root，这条链不给服务进程 sudo。
 
-发版时 `npm run build:all` 末尾的 `build:headless` 会顺带：
+发版链（`build-installer.bat` → `scripts/build-installer-ui.ps1`）的**第 7 步**专门做这件事：
 
-1. 打 `dist/dieyun-headless_<ver>_amd64.deb` 与 `.tgz`；
-2. 把 deb 追加进 `release/headless-apt/pool/`，并重算 `Packages` / `Packages.gz` / `Release`；
-3. 自检索引（Size / SHA256 必须与磁盘一致，否则 apt 在客户端报 `Hash Sum mismatch`）。
+1. `npm run build:headless`：打 `dist/dieyun-headless_<ver>_amd64.deb` 与 `.tgz`，把 deb 追加进
+   `release/headless-apt/pool/`，重算 `Packages` / `Packages.gz` / `Release`，并自检索引
+   （Size / SHA256 必须与磁盘一致，否则 apt 在客户端报 `Hash Sum mismatch`）；
+2. `node scripts/publish-headless-apt.cjs --out <Y:>\client-electron\updates-published\apt\dieyun`：
+   把源目录发到**站点**的子路径（服务器读的就是它）；
+3. `… --verify <那个 pool 目录>`：再断言一次站点上的索引与磁盘一致。
 
-两个包**只落本地**，不进 COS / Y: / 桌面更新通道（`dieyunagent_*` 那套不受影响）。
+两个包**不进 COS**（COS 只有桌面 / 手机），但**必须进站点 apt 目录** —— 服务器版的「有没有新版本」
+完全等于「那个目录里有没有更新的 deb」。没有 Linux 构建机时这一步会在发版日志里显式打印
+「HEADLESS: skipped (apt source NOT refreshed)」，不会静默跳过。
 
 ### 8.1 内网 apt 源（推荐，配一次就一直 `apt upgrade`）
 
@@ -506,6 +511,14 @@ npm run publish:headless-apt          # dist/*.deb → release/headless-apt/pool
 node scripts/publish-headless-apt.cjs --out "Y:\client-electron\updates-published\apt\dieyun"
 #   站点根（latest.yml / Setup.exe 所在）就是 :3099 的 ROOT，apt 目录是它的子路径 apt/dieyun/pool/
 ```
+
+> **源地址只有一个：站点子路径**（`postinst` 从 0.1.76 起写的就是它）。如果服务器上
+> `/etc/apt/sources.list.d/dieyun-headless.list` 指向别处 —— 典型是早期手工试验留下的
+> `deb [trusted=yes] file:/…/dieyunserver/harness/dieyunagent/apt ./`，那是挂载盘上一个手工目录，
+> 谁也不往里发东西（2026-11-05 建好后就没再变，2026-12-06 排查时它还停在 0.1.75）——
+> 那么 `apt update` 一天跑几次也没用：它每次都读到同一份冻结索引，「检查更新」就永远说「已是最新」。
+> 自查：`apt-cache policy dieyun-headless` 的版本表里，来源必须是 `http://<host>:3099/apt/dieyun/pool/`；
+> 出现指向仓库之外的 `file:` 目录就是配错了，按上面那条改掉（文件已存在时 `postinst` 不会覆盖它）。
 
 没有自带源的旧包 / 想手工配：
 

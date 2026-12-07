@@ -169,13 +169,17 @@ function createMainCompactionAgent(userData, coreBridge = null) {
         )
         .catch((err) => {
           if (isAbortError(err)) throw err;
-          console.warn('[compaction] fold 失败', err && err.message);
+          // 不静默：这条会以 `result: 'failed'` + `reason: 'rpc_error'` 落进
+          // compaction-telemetry.jsonl（见 compaction-telemetry.js）。上一版把它记成
+          // `noop`，于是 64 次「未知 RPC: compaction.fold」在面板上看着像「没事可折」。
+          const msg = String((err && err.message) || err || '');
+          console.warn('[compaction] fold 失败（已记 failed）', msg);
           return {
             messages,
             compacted: false,
             triggered: true,
             foldSkipped: 'rpc_error',
-            foldError: String((err && err.message) || err || '')
+            foldError: msg
           };
         }),
       opts.signal || null

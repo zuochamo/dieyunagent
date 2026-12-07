@@ -165,6 +165,15 @@ contextBridge.exposeInMainWorld('diecloud', {
   stageFiles: (paths, opts) =>
     ipcRenderer.invoke('files:stage', { paths, sessionId: (opts && opts.sessionId) || '' }),
   stageBase64: (payload) => ipcRenderer.invoke('files:stage-base64', payload),
+  /**
+   * 交付媒体固定：把回答里要展示的图/音视频收进附件库，返回 `原路径 → 正式副本`。
+   * 收尾时调一次，之后 trace / 正文引用改指向副本，模型清临时目录也不会让历史悬空。
+   */
+  pinDeliverableMedia: (paths, opts) =>
+    ipcRenderer.invoke('files:pin-deliverable', {
+      paths: Array.isArray(paths) ? paths : [],
+      sessionId: (opts && opts.sessionId) || ''
+    }),
   readClipboardImage: () => ipcRenderer.invoke('clipboard:read-image'),
   /** 用系统播放器打开（媒体播不了时的兜底）；路径由 Main 经 Gateway 校验解析 */
   openLocalPath: (filePath) => ipcRenderer.invoke('media:open-path', { filePath: String(filePath || '') }),
@@ -531,7 +540,6 @@ contextBridge.exposeInMainWorld('diecloud', {
   agentCompactionTelemetrySummary: (sessionId) =>
     ipcRenderer.invoke('agent:compaction-telemetry-summary', { sessionId: sessionId || '' }),
   agentPlannerPing: () => ipcRenderer.invoke('agent:planner-ping'),
-  agentPlannerRoute: (payload) => ipcRenderer.invoke('agent:planner-route', payload || {}),
   agentPlannerRun: (payload) =>
     ipcRenderer
       .invoke('agent:planner-run', payload || {})

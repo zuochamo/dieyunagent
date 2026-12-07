@@ -26,6 +26,11 @@ const SNAPSHOT_DROPPED_WARNING =
  * 撤不掉的两种（别处 revert 失败、分支退不回去）**不在这里说** —— 它们在 `rollbackToTree` 里
  * 已经按 errors 报了，界面会按「文件恢复失败」提示，撤回也不会被提交（还能重试）。
  *
+ * **「产物不会自己回退」必须在这里说清**（2026-12-06 用户报「撤回完全没生效」）：那一轮回滚
+ * 只退代码，而它已经把改动 merge 进主目录并 `npm run build` + `systemctl restart` 出去了 ——
+ * 服务还在跑撤回之前构建的那份 dist，页面照旧是「改过」的样子。用户看到的「没生效」不是漏撤
+ * 文件，是产物没重建。判据用结构信号（别处分支上真的生成了 revert 提交），不猜命令文本。
+ *
  * @param {{ reset?: boolean, branch?: string, commits?: string[], headAtStart?: string, integrations?: Array<{branch: string, path: string, ok: boolean, commit?: string, noop?: boolean, error?: string}>, skipped?: string, error?: string }|null} committed
  * @returns {{ notice: string, warning: string }}
  */
@@ -45,10 +50,16 @@ function describeCommittedTurn(committed) {
     const branch = committed.branch ? `「${committed.branch}」分支` : '当前分支';
     if (n > 0) notice.push(`本轮提交过 ${n} 个提交，已从${branch}退回到 ${short(committed.headAtStart)}`);
   }
+  let revertedElsewhere = false;
   for (const it of committed.integrations || []) {
     if (!it.ok || it.noop) continue;
+    revertedElsewhere = true;
     const where = it.path ? `「${it.branch}」（${it.path}）` : `「${it.branch}」`;
     notice.push(`已在${where}上用 ${short(it.commit)} revert 掉本轮提交`);
+  }
+  // 代码退了，构建产物和服务没退 —— 不说这句，用户看到的就是「撤回完全没生效」
+  if (revertedElsewhere) {
+    notice.push('已构建/部署出去的产物不会一起回退：要让页面跟着变，需要重新构建并重启对应服务');
   }
   return { notice: notice.join('；'), warning: warning.join(' ') };
 }
@@ -235,8 +246,9 @@ function createUndoHandlers(d) {
     },
 
     'undo.can_rollback': ({ sessionId, turnId }) => {
-      if (!turnUndo) return { ok: true, can: false };
-      return { ok: true, can: turnUndo.canRollback(sessionId, turnId) };
+      if (!turnUndo) return { ok: true, can: false, reason: 'disabled' };
+      // 理由码一起给界面：「不能撤回」时必须说得出为什么（静默跳过 = 用户以为撤回了）
+      return { ok: true, ...turnUndo.describeCanRollback(sessionId, turnId) };
     },
 
     'undo.rollback': async ({ sessionId, turnId }) => {
@@ -365,4 +377,4 @@ function createUndoHandlers(d) {
   };
 }
 
-module.exports = { createUndoHandlers };
+module.exports = { createUndoHandlers, describeCommittedTurn };

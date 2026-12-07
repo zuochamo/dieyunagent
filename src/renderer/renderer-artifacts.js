@@ -1,4 +1,4 @@
-/* global gatewayCall, gwState, isSidePanelOpen, openSidePanel, setSidePanelTab, getSidePanelTab, flatFolderIconSvg, flatFileIconSvg, flatDirUpIconSvg, revealMonacoLine, refreshWorkspaceProblemsPanel, startWorkspaceDiagnosticsScan, normWritePath, pathsMatch, disposeMonacoArtifactEditor, canUseMonacoEditor, getAgentLimits, pickDiffDisplayText, getLastTraceEntryFileChanges, updateProblemsPanel, renderChangesPane, lastAgentDisplayedTrace, computeLineDiffStats, toolDiffHasBody, formatInlineUnifiedDiffHtml, escapeHtml, isEditToolName, editToolFilePath, canonicalArtifactPathFromTool, resolveToolDiffBody, resolveArtifactDiffFromTrace, mammoth, XLSX, withSessionRpcScope, isMonacoArtifactEditorMounted, currentSessionId, resolveSessionWorkspacePathSync, resolveSessionWorkspacePathForRpc, readFallbackArtifactText, scheduleArtifactsUiRefresh, isArtifactContentLoading, beginArtifactContentLoad, endArtifactContentLoad, followArtifactEditorOnWrite, isArtifactEditorFollowCurrent, syncSelectedArtifactContentMtimeFromDisk, resolveArtifactPathInWorkspace, resolveArtifactPathViaGateway, getArtifactPathTranslation, clearArtifactPathTranslation, markArtifactPathTranslated, openArtifactTab, syncArtifactTabAfterLoad, syncArtifactTabsWithSelection, isMonacoPathDirty, renderArtifactEditor */
+/* global gatewayCall, gwState, isSidePanelOpen, openSidePanel, setSidePanelTab, getSidePanelTab, flatFolderIconSvg, flatFileIconSvg, flatDirUpIconSvg, revealMonacoLine, refreshWorkspaceProblemsPanel, startWorkspaceDiagnosticsScan, normWritePath, pathsMatch, disposeMonacoArtifactEditor, canUseMonacoEditor, getAgentLimits, pickDiffDisplayText, getLastTraceEntryFileChanges, updateProblemsPanel, renderChangesPane, lastAgentDisplayedTrace, computeLineDiffStats, toolDiffHasBody, formatInlineUnifiedDiffHtml, escapeHtml, isEditToolName, editToolFilePath, canonicalArtifactPathFromTool, resolveToolDiffBody, resolveArtifactDiffFromTrace, mammoth, XLSX, withSessionRpcScope, isMonacoArtifactEditorMounted, currentSessionId, resolveSessionWorkspacePathSync, resolveSessionWorkspacePathForRpc, readFallbackArtifactText, scheduleArtifactsUiRefresh, isArtifactContentLoading, beginArtifactContentLoad, endArtifactContentLoad, followArtifactEditorOnWrite, isArtifactEditorFollowCurrent, syncSelectedArtifactContentMtimeFromDisk, resolveArtifactPathInWorkspace, resolveArtifactPathViaGateway, getArtifactPathTranslation, clearArtifactPathTranslation, markArtifactPathTranslated, openArtifactTab, syncArtifactTabAfterLoad, syncArtifactTabsWithSelection, isMonacoPathDirty, renderArtifactEditor, isMissingArtifactReadError, readArtifactFileRpc */
 'use strict';
 
 function pruneInvalidSessionArtifacts() {
@@ -738,31 +738,16 @@ function base64ToUint8Array(b64) {
 }
 
 /**
- * 读文件字节（图片 / Office / PDF 预览的唯一读入口）。
- *
- * **先走 `fs.read_file`**：命名空间的权威在 Gateway 的 `resolveFsTarget` —— 会话工作空间
- * （本机 / SSH 远端）、`local:` 本机路径、`.dieyun/tool-output` 宿主副本，只有它认全。
- * `artifact.read_file` 只认得「宿主副本 + 远端 + 本机白名单」三种，**不认 `local:`**：
- * SSH 会话里模型读过的本机截图（`local:C:\…`）走它必失败，回答里的图就此消失
- * （2026-12-01 报障：SSH 会话里回答不出图）。保留它只作 handler 缺失时的兜底。
+ * 读文件字节（图片 / Office / PDF 预览的唯一读入口）。读盘策略只有一份：
+ * `readArtifactFileRpc`（`fs.read_file` 优先，老 Gateway 才退回 `artifact.read_file`）——
+ * 命名空间权威与「文件已不存在」的稳定错误码都在 Gateway 那一层。
  */
 async function readArtifactFileBase64(filePath, maxBytes) {
   const readPath = resolveArtifactReadPath(filePath);
-  const params = () =>
-    artifactRpcParams({
-      filePath: readPath,
-      encoding: 'base64',
-      maxBytes: maxBytes || OFFICE_ARTIFACT_READ_MAX_BYTES
-    });
-  try {
-    return await gatewayCall('fs.read_file', await params());
-  } catch (err) {
-    const msg = String((err && err.message) || err || '');
-    if (/No handler|handler registered|未知 RPC|unknown/i.test(msg)) {
-      return gatewayCall('artifact.read_file', await params());
-    }
-    throw err;
-  }
+  return readArtifactFileRpc(readPath, {
+    encoding: 'base64',
+    maxBytes: maxBytes || OFFICE_ARTIFACT_READ_MAX_BYTES
+  });
 }
 
 /**
@@ -1005,27 +990,14 @@ function renderMediaArtifactPreview(viewEl, displayPath, readPath, kind) {
   viewEl.appendChild(shell);
 }
 
-/** 读文本文件（artifact.read_file → fs.read_file 回退），返回正文与截断标记 */
+/**
+ * 读文本文件（策略只有一份：`readArtifactFileRpc`），返回正文与截断标记。
+ * 失败带着 Gateway 的错误码抛出（`FILE_NOT_FOUND` = 文件已不在），由调用方决定怎么展示。
+ */
 async function readArtifactTextFile(filePath, wsCtx, precomputedReadPath) {
   const readPath =
     precomputedReadPath || applyWorkspaceArtifactPath(resolveArtifactReadPath(filePath), wsCtx);
-  let r;
-  try {
-    r = await gatewayCall(
-      'artifact.read_file',
-      await artifactRpcParams({ filePath: readPath, encoding: 'utf8' })
-    );
-  } catch (err) {
-    const msg = String((err && err.message) || err || '');
-    if (/No handler|handler registered|未知 RPC|unknown/i.test(msg)) {
-      r = await gatewayCall(
-        'fs.read_file',
-        await artifactRpcParams({ filePath: filePath, encoding: 'utf8' })
-      );
-    } else {
-      throw err;
-    }
-  }
+  const r = await readArtifactFileRpc(readPath, { encoding: 'utf8' });
   return {
     readPath,
     text: r && r.data ? String(r.data) : '',
@@ -1290,7 +1262,9 @@ async function loadArtifactContentAsync(filePath, viewEl, loadGen, opts) {
     } catch (err) {
       if (gen !== artifactContentLoadGen) return;
       const msg = String((err && err.message) || err || '');
-      const missing = /ENOENT|not found|不存在|No such file/i.test(msg);
+      // 「这条路径确实不存在」的唯一判据在 `isMissingArtifactReadError`（Gateway 给的
+      // FILE_NOT_FOUND + 老方言文案兜底），别在这里再抄一份正则。
+      const missing = isMissingArtifactReadError(err);
       if (missing && typeof readFallbackArtifactText === 'function') {
         try {
           const fb = await readFallbackArtifactText(filePath);
@@ -1316,6 +1290,12 @@ async function loadArtifactContentAsync(filePath, viewEl, loadGen, opts) {
         dropArtifactFromWorkspaceFileList(filePath, {
           keepSession: isSessionTrackedArtifactPath(filePath)
         });
+        // 已经不在的路径是终态：说清楚，不把 `ENOENT … stat '…'` 甩给用户
+        viewEl.innerHTML =
+          '<div class="artifacts-empty">文件已删除，无法预览：' +
+          escapeHtml(filePath) +
+          '</div>';
+        return;
       }
       viewEl.innerHTML =
         '<div class="artifacts-empty">读取失败: ' + escapeHtml(msg) + '</div>';

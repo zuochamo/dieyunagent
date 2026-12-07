@@ -74,7 +74,7 @@ describe('compactionTelemetryRow', () => {
     expect(row.savedTokens).toBeUndefined();
   });
 
-  it('折叠器报错：reason=rpc_error，detail 入库前截断到 200', () => {
+  it('折叠器报错：result=failed（不是 noop）+ reason=rpc_error，detail 入库前截断到 200', () => {
     const row = compactionTelemetryRow({
       payload: {
         compacted: false,
@@ -83,7 +83,9 @@ describe('compactionTelemetryRow', () => {
         foldError: 'x'.repeat(500)
       }
     });
-    expect(row.result).toBe('noop');
+    // 失败不许混进「没事可折」：2026-12-05 BUG-5 里 64 次
+    // 「未知 RPC: compaction.fold」全落成 noop，面板上看着一切正常。
+    expect(row.result).toBe('failed');
     expect(row.reason).toBe('rpc_error');
     expect(row.detail).toHaveLength(200);
     expect(row.savedTokens).toBeUndefined();
@@ -126,6 +128,42 @@ describe('summarizeCompactionTelemetry', () => {
       savedTokensAvg: 0,
       byReason: []
     });
+  });
+
+  it('失败与空转分开数：noop（没有可折的内容）不算失败', () => {
+    const dir = tempUserDir();
+    recordCompactionTelemetry(dir, { trigger: 'auto', result: 'compacted', savedTokens: 10, ms: 10 });
+    for (let i = 0; i < 3; i += 1) {
+      recordCompactionTelemetry(dir, { trigger: 'auto', result: 'noop', reason: 'no_foldable', ms: 5 });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      recordCompactionTelemetry(dir, { trigger: 'auto', result: 'failed', reason: 'rpc_error', ms: 5 });
+    }
+    const s = summarizeCompactionTelemetry(dir);
+    expect(s.attempted).toBe(6);
+    expect(s.ok).toBe(1);
+    // 只有「压了但没成」算失败；3 次 noop 单列，不许混进失败数
+    expect(s.failed).toBe(2);
+    expect(s.noop).toBe(3);
+    expect(s.byReason).toEqual([{ reason: 'rpc_error', count: 2 }]);
+  });
+
+  it('历史行（旧版本把 RPC 失败记成 noop + detail）要按失败重判，不能继续显示成「没事可折」', () => {
+    const dir = tempUserDir();
+    // 2026-12-05 BUG-5 期间落盘的真实形态：result 是 noop，但 detail 里是 RPC 报错
+    recordCompactionTelemetry(dir, {
+      trigger: 'auto',
+      result: 'noop',
+      reason: 'rpc_error',
+      detail: '未知 RPC: compaction.fold',
+      ms: 3
+    });
+    // 真空转行没有 detail（只有 foldError 才写 detail），不许被误判成失败
+    recordCompactionTelemetry(dir, { trigger: 'auto', result: 'noop', reason: 'no_foldable', ms: 3 });
+    const s = summarizeCompactionTelemetry(dir);
+    expect(s.failed).toBe(1);
+    expect(s.noop).toBe(1);
+    expect(s.byReason).toEqual([{ reason: 'rpc_error', count: 1 }]);
   });
 
   it('按次数 / 动态 / 强制 / 失败原因聚合，成功率只以触发数为分母', () => {

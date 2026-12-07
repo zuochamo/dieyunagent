@@ -257,10 +257,66 @@ async function pruneAttachmentImages(opts = {}) {
   return { totalBytes, downsized, freedBytes, checked };
 }
 
+/**
+ * 同一目录的后台修剪最小间隔。
+ *
+ * 为什么需要：远端（SSH）附件库的「列文件」是**每文件一次 sftp stat**，一轮 computer 截图
+ * 几十张就是几十次全库扫描（几百次往返）。修剪本身只是兜住容量，不需要每次落盘都跑。
+ */
+const PRUNE_MIN_INTERVAL_MS = 60 * 1000;
+/** @type {Map<string, { at: number, promise: Promise<void> | null }>} */
+const pruneState = new Map();
+
+/**
+ * 落盘之后的一次**后台**修剪（失败静默）。调用方**不必** await —— 返回值只为可测。
+ *
+ * 附件的**每个**写入入口都要调这一份：IPC `files:stage` / `files:stage-base64` /
+ * `files:pin-deliverable`，以及工具结果固定（`agent/deliverable-media.js`，
+ * 关卡 `pin-deliverable-media`）—— 后者在 headless / 频道 / peer 这些**没有 Renderer**
+ * 的宿主里是唯一写入口，不在这里触发就永远没人管容量。
+ *
+ * 为什么不阻塞：保留策略绝不能拖慢或影响正常发送。
+ * @param {{ kind: 'local'|'ssh', dir: string, ssh?: object } | null} target
+ *   `attachment-store.resolveAttachmentsDir` 的结果（唯一来源）
+ * @param {object} [limits] agent-limits 解析结果
+ * @param {{ decodeImage?: Function }} [opts] 解码器替身（测试用，见 `pruneAttachmentImages`）
+ * @returns {Promise<void>}
+ */
+function scheduleAttachmentPrune(target, limits, opts) {
+  const key = String((target && target.dir) || '');
+  let state = null;
+  if (key) {
+    state = pruneState.get(key);
+    if (!state) {
+      state = { at: 0, promise: null };
+      pruneState.set(key, state);
+    }
+    // 已经在跑：复用这一次，不并发开第二份扫描
+    if (state.promise) return state.promise;
+    // 刚扫过：这一轮剩下的落盘不再重复扫（远端每文件一次 sftp stat，扫一次很贵）
+    if (Date.now() - state.at < PRUNE_MIN_INTERVAL_MS) return Promise.resolve();
+    state.at = Date.now();
+  }
+  const run = Promise.resolve()
+    .then(() => pruneAttachmentImages({ ...(opts || {}), target, limits }))
+    .then(() => {})
+    .catch(() => {
+      /* 保留策略失败不影响落盘 */
+    });
+  if (state) {
+    state.promise = run;
+    void run.then(() => {
+      if (state.promise === run) state.promise = null;
+    });
+  }
+  return run;
+}
+
 module.exports = {
   MAX_FILES_PER_PASS,
   resolveRetentionLimits,
   isImageName,
   isResizableName,
-  pruneAttachmentImages
+  pruneAttachmentImages,
+  scheduleAttachmentPrune
 };

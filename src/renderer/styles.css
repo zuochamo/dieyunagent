@@ -4539,6 +4539,84 @@ table.msg-md-table tbody tr:last-child td {
   display: none;
 }
 
+/* 思考档位（reasoning_effort）：模型后面、工作空间前面的小文字按钮。
+   颜色与同一行的模型名 / 工作空间一致（都是 --text-mute），不按档位单独着色：
+   accent 在浅色主题下是 #c4c8cf，落在白底上比邻居淡一大截，"Low" 看起来像被禁用。 */
+.composer-think-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.composer-think-wrap[hidden] {
+  display: none;
+}
+
+.composer-foot .composer-think-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(150px, 32vw);
+  height: 28px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-mute);
+  font-size: 12px;
+  border-radius: 0;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--motion-ease-standard), background var(--motion-fast) var(--motion-ease-standard);
+}
+
+.composer-foot .composer-think-trigger:hover,
+.composer-foot .composer-think-trigger[aria-expanded='true'] {
+  color: var(--text);
+  background: transparent;
+}
+
+.composer-think-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-think-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 200;
+  min-width: 180px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  padding: 4px 0;
+}
+
+.composer-think-menu[hidden] {
+  display: none;
+}
+
+.composer-think-item {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-think-item:hover {
+  background: var(--surface-2);
+}
+
+.composer-think-item.active {
+  font-weight: 600;
+}
+
 .composer-workspace-wrap {
   position: relative;
   flex-shrink: 0;
@@ -5931,6 +6009,118 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
 /* ---- 知识页（data-settings="agent-knowledge"）：两张文件卡 + 一条归纳调度区 ----
  * 结构见 index.html；这里只提供「卡片 → 控件 → 一句话说明」的层级，
  * 意在替代原先「三段并列 + 每段一长段实现细节」的平铺表单。 */
+/* ---- 会话页（data-settings="sessions"）：已归档对话的找回列表 ----
+ * 一行 = 对话（点开=恢复并切过去）+ 最后更新 + 工作空间 + 恢复 / 删除。
+ * 用整宽表格栅格（与「定义模型」同一套列口径），不吃固定窄栏：设置面板有多宽就用多宽。 */
+.archived-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.archived-sessions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.archived-sessions-summary {
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.archived-sessions-filter {
+  width: 280px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+}
+
+.archived-sessions-list-head,
+.archived-session-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px minmax(120px, 0.55fr) 132px;
+  gap: 10px;
+  align-items: center;
+}
+
+.archived-sessions-list-head {
+  padding: 0 2px 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-mute);
+}
+
+.archived-sessions-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.archived-session-row {
+  padding: 5px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.archived-session-row:hover {
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.archived-session-open {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.archived-session-open:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.archived-session-time,
+.archived-session-ws {
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.archived-session-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.archived-session-row .ghost-btn {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.archived-session-delete {
+  color: var(--danger);
+}
+
+.archived-sessions-empty {
+  margin: 0;
+  padding: 10px 2px;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
 .knowledge-group {
   display: flex;
   flex-direction: column;
@@ -7525,20 +7715,18 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   overflow: hidden;
 }
 
-/* 弹窗内「最大化」：铺满遮罩区域，不放大主窗口 */
-.settings-overlay.dialog-maximized,
-.execute-overlay.dialog-maximized,
-.automation-editor-overlay.dialog-maximized,
-#help-overlay.dialog-maximized {
+/* 弹窗内「最大化」= 最大化这个应用窗口（与主界面标题栏同一个按钮语义，见
+   `renderer-window.js#bindDialogControls`），不再有「把弹窗铺满遮罩」这第二种含义。
+   设置 / 帮助是「独立界面」：本身就是满窗口，不需要用户再点。 */
+#settings-overlay,
+#help-overlay {
   padding: 0;
   align-items: stretch;
   justify-content: stretch;
 }
 
-.settings-overlay.dialog-maximized .settings-dialog,
-.execute-overlay.dialog-maximized .execute-dialog,
-.automation-editor-overlay.dialog-maximized .automation-editor-dialog,
-#help-overlay.dialog-maximized .settings-dialog {
+#settings-overlay > .settings-dialog,
+#help-overlay > .settings-dialog {
   width: 100%;
   height: 100%;
   max-width: none;
@@ -7552,9 +7740,9 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
 }
 
 /* 注：**不要**给某个设置页单独改 `.settings-dialog` 的宽度。
-   设置窗口默认就是最大化的（`openSettingsShell` → `setDialogMaximized`），
-   在 `.dialog-maximized` 之后再加一条宽度规则会盖掉 `width:100%`，
-   结果就是「满高但只有一小条宽」的破版 —— 页内宽度靠各自的 max-width 控制。 */
+   设置界面是满窗口的（上面 `#settings-overlay > .settings-dialog { width:100% }`），
+   再加一条宽度规则会盖掉它，结果就是「满高但只有一小条宽」的破版 ——
+   页内宽度靠各自的 max-width 控制。 */
 
 #settings-nav-model {
   display: none;
@@ -7577,11 +7765,7 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
 #settings-overlay .ghost-btn,
 #settings-overlay .primary-btn,
 #help-overlay .ghost-btn,
-#help-overlay .primary-btn,
-.defined-model-editor-overlay .ghost-btn,
-.defined-model-editor-overlay .primary-btn,
-.automation-editor-overlay .ghost-btn,
-.automation-editor-overlay .primary-btn {
+#help-overlay .primary-btn {
   background: transparent;
   color: var(--text-dim);
   border: 1px solid var(--border);
@@ -7592,11 +7776,7 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
 #settings-overlay .ghost-btn:hover,
 #settings-overlay .primary-btn:hover,
 #help-overlay .ghost-btn:hover,
-#help-overlay .primary-btn:hover,
-.defined-model-editor-overlay .ghost-btn:hover,
-.defined-model-editor-overlay .primary-btn:hover,
-.automation-editor-overlay .ghost-btn:hover,
-.automation-editor-overlay .primary-btn:hover {
+#help-overlay .primary-btn:hover {
   filter: none;
   background: transparent;
   color: var(--text);
@@ -7716,6 +7896,11 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   justify-content: center;
 }
 
+/* 「返回上一层」按钮只在对应页面层出现；`display:inline-flex` 会盖掉 [hidden]，得单独关掉 */
+.dialog-window-controls .titlebar-btn[hidden] {
+  display: none;
+}
+
 .dialog-window-controls .titlebar-btn:hover {
   color: var(--text);
   background: var(--titlebar-btn-hover);
@@ -7735,7 +7920,9 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   min-width: 0;
   display: flex;
   align-items: center;
-  padding: 0 138px 0 0;
+  /* 给右上角的窗口控制按钮留位：每个 46px（见 .dialog-window-controls .titlebar-btn），
+     最坏情况是「返回 / 最小化 / 最大化 / 关闭」4 个 = 184px。 */
+  padding: 0 184px 0 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -8115,61 +8302,38 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   text-align: center;
 }
 
-.defined-model-editor-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
-}
-
-.defined-model-editor-overlay[hidden] {
+/* 模型设置三页（定义模型 / 向量索引 / 供应商）+ 定时任务共用一套两层结构：
+   列表层 `settings-list-layer` 与新增/编辑层 `settings-editor-layer`，一次只放一层出来
+   （`setModelEditorLayer` / `setAutomationEditorLayer`）。原来的居中弹层样式已随弹层一起删除。 */
+.settings-list-layer[hidden],
+.settings-editor-layer[hidden] {
   display: none;
 }
 
-.defined-model-editor {
-  width: min(840px, calc(100vw - 48px));
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
-  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.28);
-  animation: side-panel-enter var(--motion-base) var(--motion-ease-enter) both;
-}
-
-.defined-model-editor-head {
-  position: relative;
+.settings-editor-layer .defined-model-editor {
   display: flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 52px 0 16px;
-  border-bottom: 1px solid var(--border);
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 640px;
 }
 
-.defined-model-editor-head h2 {
-  margin: 0;
-  font-size: 16px;
-}
-
-.defined-model-editor-head .titlebar-btn {
-  position: absolute;
-  top: 0;
-  right: 0;
-  height: 100%;
+/* 供应商编辑层里是「模型行」（名称 + 类型 + 档位 + 思考 + 启用），比别的表单宽一截 */
+.settings-editor-layer .supplier-model-editor {
+  max-width: 900px;
 }
 
 .defined-model-editor-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 18px;
 }
 
 .defined-model-editor-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 18px 18px;
+  margin-top: 16px;
 }
 
 .defined-model-editor-spacer {
@@ -8316,13 +8480,12 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   }
 }
 
+/* 编辑层在主览区里、跟着设置页一起滚，所以模型行**不限高、不再自带滚动条**：
+   6 个模型也要一次全列出来，别让用户在一个小窗口里翻。 */
 .supplier-editor-models-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(36vh, 280px);
-  overflow-y: auto;
-  padding-right: 4px;
 }
 
 .supplier-editor-model-row {
@@ -8352,6 +8515,38 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   margin-left: auto;
 }
 
+/* 思考档位检测：供应商模型行里的小按钮（点了发两次极小请求）+ 检测结果说明 */
+.supplier-model-think-btn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.supplier-model-think-btn[data-thinking-support='supported'] {
+  color: var(--accent);
+}
+
+.supplier-model-think-btn[data-thinking-support='unsupported'] {
+  color: var(--text-mute);
+}
+
+.thinking-detect-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-mute);
+  word-break: break-word;
+}
+
+.thinking-detect-status.ok {
+  color: var(--accent);
+}
+
+.thinking-detect-status.warn {
+  color: var(--danger, #e5534b);
+}
+
 .supplier-editor-model-row.disabled {
   opacity: 0.55;
 }
@@ -8368,11 +8563,6 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   color: var(--text-mute);
   text-align: center;
   border: 1px dashed var(--border);
-}
-
-.supplier-model-editor .defined-model-editor-body {
-  max-height: min(79.2vh, 704px);
-  overflow-y: auto;
 }
 
 .settings-builtin-config {
@@ -8481,9 +8671,8 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
 
 #help-overlay .settings-dialog {
   grid-template-columns: 140px 1fr;
-  /* 比通用设置弹窗（760px）宽：编码参数页的档位行含 9 个档位 + 「恢复」，
-     需要更宽的内容区才能排成一行 */
-  width: min(960px, calc(100vw - 48px));
+  /* 宽度不在这里定：帮助与设置一样是满窗口（见上 `#help-overlay > .settings-dialog`），
+     这里再写 width 会在同一特异性下把它盖回去 —— 页面就只剩左边一块。 */
 }
 
 #help-overlay .settings-nav {
@@ -8735,7 +8924,7 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   cursor: default;
 }
 /* 展开期间的宿主：菜单必须挂在 body 级浮层上，否则会被表单/列表滚动区（overflow: auto）裁掉。
-   z-index 要高于所有弹层（.defined-model-editor-overlay 700、.skill-detail-overlay 850、
+   z-index 要高于所有弹层（.skill-detail-overlay 850、.settings-overlay 500、
    .worktree-apply-overlay 960、.text-prompt-overlay 10050、lightbox 12000）；
    宿主自身不吃鼠标事件，只有菜单本体接收。 */
 .select-menu-layer {
@@ -8799,43 +8988,38 @@ body:has(.worktree-apply-overlay:not([hidden])) #artifacts-pane-resizer {
   color: var(--text-mute);
 }
 
-.automation-editor-overlay {
-  z-index: 600;
-}
-
-.automation-editor-overlay[hidden] {
+/* 「定时」页的两层：列表层 与 新增/编辑层（`setAutomationEditorLayer` 一次只放一层出来）。
+   `#automation-list-layer` 复用 .automation-settings-view 的 .active 布局，所以隐藏用 id 选择器压过它。 */
+#automation-list-layer[hidden],
+#automation-editor-layer[hidden] {
   display: none;
 }
 
-.automation-editor-dialog-layout {
+/* 编辑层**不自己开滚动区**：让「定时」页（`.skills-page` 的 overflow-y）来滚，
+   滚动条就落在窗口右侧，而不是落在表单 900px 宽的边上（那看着像页面被切了一半）。 */
+.settings-editor-layer.automation-editor-layer {
   display: flex;
   flex-direction: column;
-  grid-template-columns: 1fr;
-  width: var(--dialog-lg-w);
-  height: auto;
-  max-height: var(--dialog-lg-max-h);
-  overflow: hidden;
 }
 
-.automation-editor-head {
-  flex-shrink: 0;
-}
-
-.automation-editor-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.automation-editor-form.settings-page {
+.automation-editor-form {
   display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px 20px 20px;
   flex-direction: column;
   gap: 12px;
-  height: auto;
+  max-width: 900px;
+}
+
+/* 「关联技能 / 模型」这类短字段并排：宽屏一行两列，窄了自动换行（某个被隐藏时其余自己撑开） */
+.automation-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+}
+
+.automation-field-row > .field {
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .automation-schedule-tabs {
@@ -11154,6 +11338,15 @@ audio.artifacts-media-preview-el {
 }
 .artifacts-file-item.is-writing .artifacts-file-name {
   color: var(--text);
+}
+
+/* 变更列表里「点开时文件已不在」的行：标灰 + 划掉，hover 仍可点（复看那句说明） */
+.artifacts-file-item.is-missing {
+  opacity: 0.55;
+}
+.artifacts-file-item.is-missing .artifacts-file-name {
+  color: var(--text-mute);
+  text-decoration: line-through;
 }
 .artifacts-diff-shell {
   display: flex;

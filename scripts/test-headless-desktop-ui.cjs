@@ -41,6 +41,7 @@ for (const key of [
   'browseServerDir',
   'getPermissions',
   'setPermissions',
+  'getVersion',
   'agentRustLoopRun',
   'fetchBuiltinModels'
 ]) {

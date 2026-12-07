@@ -207,6 +207,13 @@ function maybeReloadSelectedArtifactContent(opts) {
   return true;
 }
 
+/**
+ * 本应用在工作区里的自有目录（索引 / worktree / 工具临时文件 / 落盘的大输出）。
+ * 它**不是工作区内容**：产物扫描（`gateway/artifact-scan`）与目录浏览都不进它，
+ * 变更列表也必须跳过（见 `isAgentMetadataArtifactPath`）。
+ */
+var AGENT_METADATA_DIR = '.dieyun';
+
 var ARTIFACT_SKIP_DIRS = new Set([
   '.git',
   '.agents',
@@ -217,8 +224,25 @@ var ARTIFACT_SKIP_DIRS = new Set([
   'venv',
   'dist',
   'build',
-  '.dieyun'
+  AGENT_METADATA_DIR
 ]);
+
+/**
+ * 路径是否落在本应用的自有目录里（工作区根的 `.dieyun/…`）。
+ *
+ * 为什么要有这一条：变更行来自 trace 轨迹（「这一轮写过哪些文件」），没有产物扫描的排除表，
+ * 于是模型按项目约定「临时脚本用完即删」留下的 `.dieyun/tmp/*.py` 会一直挂在变更面板里，
+ * 点开还只能报文件已删（2026-12-07 现场）。判据只在这一处：只认目录段，
+ * 叫 `.dieyun` 的文件本身不算（那是用户自己的文件，照样要能看变更）。
+ */
+function isAgentMetadataArtifactPath(filePath) {
+  const p = String(filePath || '')
+    .replace(/\\/g, '/')
+    .trim();
+  if (!p) return false;
+  const segs = p.split('/').filter(Boolean);
+  return segs.slice(0, -1).some((s) => s === AGENT_METADATA_DIR);
+}
 
 var lastRoundFileChanges = [];
 

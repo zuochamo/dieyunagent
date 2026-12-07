@@ -71,27 +71,67 @@ function resolveArtifactReadPath(filePath) {
   return best;
 }
 
+/**
+ * 产物读盘的**唯一实现**（文本 / 字节都走它）：`fs.read_file` 优先，`artifact.read_file`
+ * 只在「老 Gateway 没注册这个 handler」时兜底。两条理由都是实测出来的：
+ *
+ * 1. **命名空间权威**在 Gateway 的 `resolveFsTarget`（本机 / SSH 远端 / `local:` /
+ *    `.dieyun/tool-output` 宿主副本），只有 `fs.read_file` 认全；`artifact.read_file`
+ *    不认 `local:`（2026-12-01 报障：SSH 会话里回答不出本机截图）。
+ * 2. **「这条路径确实不存在」只有它归一成稳定错误码 `FILE_NOT_FOUND`**
+ *    （判据唯一来源 `path-policy.isPathMissingError`，归一位置
+ *    `gateway/handlers/fs.js:annotateMissingPathError`）。`artifact.read_file` 的远端分支
+ *    原样抛 `ENOENT: no such file or directory, stat '…'`，调用方只能去猜文案
+ *    （2026-12-07 报障：变更面板把原始 fs 报错打到界面上）。
+ *
+ * @param {string} readPath 已解析好的读路径（调用方各自决定要不要做工作区映射）
+ * @param {{ encoding?: string, maxBytes?: number }} [opts]
+ */
+async function readArtifactFileRpc(readPath, opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const params = async () => {
+    const extra = { filePath: readPath, encoding: o.encoding || 'utf8' };
+    if (o.maxBytes != null) extra.maxBytes = o.maxBytes;
+    return artifactRpcParams(extra);
+  };
+  try {
+    return await gatewayCall('fs.read_file', await params());
+  } catch (err) {
+    const msg = String((err && err.message) || err || '');
+    if (!/No handler|handler registered|未知 RPC|unknown/i.test(msg)) throw err;
+    return gatewayCall('artifact.read_file', await params());
+  }
+}
+
+/**
+ * 读文本产物内容（变更面板「新增文件的 diff」靠它把当前内容读回来合成左右对比）。
+ * 读盘策略见 `readArtifactFileRpc`；失败带着 Gateway 的错误码抛给调用方判断（例如
+ * `isMissingArtifactReadError`），这里不吞。
+ */
 async function readArtifactFileText(filePath) {
   if (!gwState || !gwState.authed) throw new Error('Gateway 未连接');
   const readPath = resolveArtifactReadPath(filePath);
-  let r;
-  try {
-    r = await gatewayCall(
-      'artifact.read_file',
-      await artifactRpcParams({ filePath: readPath, encoding: 'utf8' })
-    );
-  } catch (err) {
-    const msg = String((err && err.message) || err || '');
-    if (/No handler|handler registered|未知 RPC|unknown/i.test(msg)) {
-      r = await gatewayCall(
-        'fs.read_file',
-        await artifactRpcParams({ filePath: readPath, encoding: 'utf8' })
-      );
-    } else {
-      throw err;
-    }
-  }
+  const r = await readArtifactFileRpc(readPath, { encoding: 'utf8' });
   return r && r.data != null ? String(r.data) : '';
+}
+
+/**
+ * 「读盘失败是因为这条路径确实不存在」（终态）还是「通道 / 权限读不出来」（可恢复）？
+ *
+ * 结论由 Gateway 给：`fs.read_file` 把三种方言（本机 `ENOENT` / SFTP 状态码 / 远端 RPC）
+ * 统一标成 `FILE_NOT_FOUND`（判据唯一来源 `path-policy.isPathMissingError`）。这里只认这个码；
+ * 文案兜底只为老 Gateway 与少数只留 message 的方言 —— 它不是第二套判定，三个方言的清单
+ * **不在渲染层再抄一份**。
+ *
+ * 为什么要分开：变更面板的「新增文件」行没有 git 基线，diff 要靠当前内容合成；文件被删掉时
+ * 那是终态（该说「文件已删除」），而权限 / 通道失败是另一回事（该让人去看配置）。
+ */
+function isMissingArtifactReadError(err) {
+  if (!err) return false;
+  if (String(err.code || '') === 'FILE_NOT_FOUND') return true;
+  return /ENOENT|no such file|no such directory|not found|不存在|cannot find the path/i.test(
+    String((err && err.message) || err)
+  );
 }
 
 function unifiedDiffSig(beforeText, afterText) {
@@ -245,5 +285,6 @@ function renderChangesPaneDiffPreview(viewEl, art, opts) {
 }
 
 window.readArtifactFileText = readArtifactFileText;
+window.isMissingArtifactReadError = isMissingArtifactReadError;
 window.renderChangesPaneDiffPreview = renderChangesPaneDiffPreview;
 window.patchUnifiedDiffInPlace = patchUnifiedDiffInPlace;

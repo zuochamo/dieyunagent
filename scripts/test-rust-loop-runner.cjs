@@ -237,8 +237,81 @@ function testBackfillReasoningContent() {
  * `runId` 必须是**宿主**生成并透传（core 拿它给事件打归属），事件订阅必须在 start 之前，
  * 增量要累积成 UI 要的累计值，别的 run 的事件不能被吞。
  */
-async function testStartContractAndDeltaAccumulation() {
-  const phases = [];
+/**
+ * 思考档位（`reasoning_effort`）的**Main 侧唯一闸门**：
+ * 只有「声明支持」的模型才把它放进 `agent.run.start` 的参数里，其余一律空串（= 不发）。
+ * 声明按**路由**查：同名模型在不同供应商里不会互相串（一边测出支持不该让另一边也发）。
+ */
+async function testThinkingEffortGate() {
+  const runOnce = async (opts) => {
+    let startParams = null;
+    const bridge = createFakeBridge({
+      'agent.run.start': async (params) => {
+        startParams = params;
+        return { phase: 'done', runId: params.runId, content: 'ok', trace: [] };
+      }
+    });
+    await runRustAgentLoop({
+      coreBridge: bridge,
+      llm: { baseUrl: 'https://example/v1', apiKey: 'k' },
+      startParams: {
+        model: 'm1',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        reasoningEffort: opts.effort === undefined ? 'high' : opts.effort
+      },
+      settings: opts.settings,
+      modelRoute: opts.modelRoute,
+      loopSpec: loopSpec(),
+      onPhase: () => {}
+    });
+    assert(startParams, '必须走 agent.run.start');
+    return startParams;
+  };
+
+  const declared = {
+    modelSuppliers: [{ id: 's1', thinkingSupportByModel: { m1: 'supported' } }]
+  };
+
+  const declaredRun = await runOnce({ settings: declared, modelRoute: 'builtin:s1:m1' });
+  assert(
+    declaredRun.reasoningEffort === 'high',
+    `声明支持的模型要下发档位（实际：${JSON.stringify(declaredRun.reasoningEffort)}）`
+  );
+
+  const noRoute = await runOnce({ settings: declared });
+  assert(noRoute.reasoningEffort === 'high', '没有路由时按模型名回落（headless / 老调用方）');
+
+  const otherSupplier = await runOnce({ settings: declared, modelRoute: 'builtin:s2:m1' });
+  assert(
+    otherSupplier.reasoningEffort === '',
+    `同名的另一个供应商没声明 → 不发（实际：${JSON.stringify(otherSupplier.reasoningEffort)}）`
+  );
+
+  const undeclared = await runOnce({
+    settings: { modelSuppliers: [{ id: 's1' }] },
+    modelRoute: 'builtin:s1:m1'
+  });
+  assert(undeclared.reasoningEffort === '', '未检测（没有声明）的模型不发');
+
+  const noSettings = await runOnce({ settings: undefined });
+  assert(noSettings.reasoningEffort === '', 'settings 缺失时保守不发');
+
+  const defaultLevel = await runOnce({
+    settings: declared,
+    modelRoute: 'builtin:s1:m1',
+    effort: 'default'
+  });
+  assert(defaultLevel.reasoningEffort === '', '默认档 = 不发该字段');
+
+  const customDeclared = await runOnce({
+    settings: { customModels: [{ id: 'c1', name: 'm1', thinkingSupport: 'supported' }] },
+    modelRoute: 'custom:c1'
+  });
+  assert(customDeclared.reasoningEffort === 'high', '自定义模型按 id 查声明');
+}
+
+async function testStartContractAndDeltaAccumulation() {  const phases = [];
   const deltas = [];
   let startParams = null;
   let hostRunIdSeenInEvents = [];
@@ -1246,6 +1319,64 @@ async function testEventSubscriptionReleased() {
 }
 
 /**
+ * run 生命周期日志（2026-12-07 问题单：日志里只有 `agent.run.start`，没有**任何**结束记录，
+ * 于是用户与研发都判断不了「还在跑」还是「已死」——直接催生焦虑式重发与并发 run）。
+ *
+ * 契约：每条 run 恰好一对 `run.start` / `run.end`，且 `run.end` 必须带
+ * `reason` / `rounds` / `tools` / `durationMs`；被顶掉的那条要报 `reason=superseded`。
+ */
+async function testRunLifecycleLogs() {
+  const okLogs = [];
+  const okBridge = createFakeBridge({
+    'agent.run.start': async (params) => ({ phase: 'done', runId: params.runId, content: 'ok', trace: [] })
+  });
+  await runRustAgentLoop({
+    coreBridge: okBridge,
+    llm: { baseUrl: 'https://example/v1' },
+    startParams: { model: 'm' },
+    loopSpec: loopSpec(),
+    sessionId: 'sess-1',
+    log: (m) => okLogs.push(String(m))
+  });
+  const startLine = okLogs.find((l) => l.includes('run.start'));
+  const endLine = okLogs.find((l) => l.includes('run.end'));
+  assert(!!startLine, `正常收尾也必须有一条 run.start，实际：${okLogs.join(' | ')}`);
+  assert(!!endLine, `正常收尾必须有一条 run.end，实际：${okLogs.join(' | ')}`);
+  assert(/session=sess-1/.test(endLine), 'run.end 必须带会话，否则排障时对不上会话');
+  assert(/reason=completed/.test(endLine), `正常收尾应为 reason=completed，实际：${endLine}`);
+  assert(/rounds=1/.test(endLine), `轮次必须可读，实际：${endLine}`);
+  assert(/tools=0/.test(endLine), `工具数必须可读，实际：${endLine}`);
+  assert(/durationMs=\d+/.test(endLine), `耗时必须可读，实际：${endLine}`);
+
+  // 被新消息顶掉的那条 run：abort reason 带 RUN_SUPERSEDED，日志要能看出是这个原因
+  const abortLogs = [];
+  const abortBridge = createFakeBridge({
+    'agent.run.start': () => new Promise(() => {})
+  });
+  const ac = new AbortController();
+  const p = runRustAgentLoop({
+    coreBridge: abortBridge,
+    llm: { baseUrl: 'https://example/v1' },
+    startParams: { model: 'm' },
+    loopSpec: loopSpec(),
+    sessionId: 'sess-2',
+    signal: ac.signal,
+    log: (m) => abortLogs.push(String(m))
+  });
+  await sleep(20);
+  const supersededReason = Object.assign(new Error('RUN_SUPERSEDED by rl-2'), {
+    name: 'AbortError',
+    code: 'RUN_SUPERSEDED'
+  });
+  ac.abort(supersededReason);
+  await expectAbort(p);
+  const abortedEnd = abortLogs.find((l) => l.includes('run.end'));
+  assert(!!abortedEnd, `中止的 run 同样要有 run.end，实际：${abortLogs.join(' | ')}`);
+  assert(/reason=superseded/.test(abortedEnd), `被顶掉必须报 reason=superseded，实际：${abortedEnd}`);
+  assert(/supersededBy=.*rl-2/.test(abortedEnd), `要指出被谁顶掉，实际：${abortedEnd}`);
+}
+
+/**
  * `subagent` / `subagent_status` 走完整派发链路：core 要工具 → runner 执行 → 结果回填 → 下一轮。
  *
  * 这条钉的不是 runner 内部（单测已覆盖），而是**接线**：`agent-runtime.js` 的 delegateTool
@@ -1549,6 +1680,7 @@ async function run() {
   await testVisionImageReadHelpers();
 
   await testStartContractAndDeltaAccumulation();
+  await testThinkingEffortGate();
   await testDeltaWithoutRoundUsesLocalCounter();
   await testToolsAreExecutedAndBackfilled();
   await testSubagentStatusWiredThroughDelegateBatch();
@@ -1562,6 +1694,7 @@ async function run() {
   await testRoundPrepareInjectsPerRoundOnRequestCopy();
   await testVisionDisabledNoInjection();
   await testEventSubscriptionReleased();
+  await testRunLifecycleLogs();
 
   await testAbortDuringRunCancelsViaRunCancel();
   await testAbortDuringToolsCancelsRun();

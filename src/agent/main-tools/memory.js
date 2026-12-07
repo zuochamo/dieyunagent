@@ -77,7 +77,10 @@ function createMemoryHandlers(shared) {
               snippet: String(r.snippet || '')
             })),
             ...foldedRows.map((r) => ({
-              kind: 'folded',
+              // `kind` 由 Rust 从归档行给出：`turn_delete` = 用户撤回/删除的那一轮原文，
+              // 其余 = 被压缩摘要吞掉的旧输出。两者都躺在同一个 `folded_text` 里，
+              // 混成一个是「用户已经收回的话被模型当成压缩历史引用」。
+              kind: String(r.kind || '') === 'turn_delete' ? 'retracted' : 'folded',
               sessionId: r.sessionId || null,
               createdAt: r.createdAt || 0,
               chars: r.chars || 0,
@@ -85,8 +88,9 @@ function createMemoryHandlers(shared) {
             }))
           ],
           note:
-            'kind=message 是账本里的原话摘录；kind=folded 是被压缩摘要吞掉的原文片段。' +
-            '两者都只是摘录，需要完整上下文就带上 sessionId 问用户是否要继续那次会话'
+            'kind=message 是账本里的原话摘录；kind=folded 是被压缩摘要吞掉的原文片段；' +
+            'kind=retracted 是用户当时撤回/删除的那一轮原文（不是压缩产物，别当成有效上下文引用）。' +
+            '三者都只是摘录，需要完整上下文就带上 sessionId 问用户是否要继续那次会话'
         };
     },
     memory_recall: async (a, ctx) => {

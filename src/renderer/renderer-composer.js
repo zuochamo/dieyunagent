@@ -29,8 +29,184 @@ const composerModelState = {
 function normalizeComposerModelPick(pick) {
   return {
     autoMode: pick?.autoMode !== false,
-    selection: pick?.selection || (pick?.autoMode !== false ? 'auto' : 'builtin:default')
+    selection: pick?.selection || (pick?.autoMode !== false ? 'auto' : 'builtin:default'),
+    // 思考档位与模型选择同源存（每会话一份）：换模型不该把它重置掉，换回来还是同一档
+    thinking: normalizeThinkingLevelValue(pick?.thinking)
   };
+}
+
+// ---------- 输入区思考档位（模型后面 / 工作空间前面） ----------
+/**
+ * 档位数据的唯一来源是 `src/agent/thinking-effort.js`（Main 与 Renderer 共用，
+ * 经 agent-bundle 镜像成 `window.ThinkingEffort`）。取不到就**隐藏控件**并当默认档处理：
+ * 档位枚举绝不在这里再抄一份 —— 抄一份就必然与 Main 真正下发的值分叉。
+ */
+function thinkingEffortApi() {
+  return (typeof window !== 'undefined' && window.ThinkingEffort) || null;
+}
+
+function normalizeThinkingLevelValue(value) {
+  const api = thinkingEffortApi();
+  if (api && typeof api.normalizeThinkingLevel === 'function') return api.normalizeThinkingLevel(value);
+  return 'default';
+}
+
+/**
+ * 某个 pick 指向的模型 id（Auto 时返回 '' —— 那一轮才决定用哪个模型，UI 无从判断）。
+ * @param {{ autoMode?: boolean, selection?: string }|null|undefined} pick
+ * @returns {string}
+ */
+function composerModelIdOfPick(pick) {
+  const p = pick && typeof pick === 'object' ? pick : {};
+  if (p.autoMode || p.selection === 'auto') return '';
+  const sel = String(p.selection || '');
+  if (sel.startsWith('custom:')) {
+    const id = sel.slice('custom:'.length);
+    const model = (settings.customModels || []).find((m) => m.id === id);
+    return model ? String(model.name || '') : '';
+  }
+  if (sel.startsWith('builtin:')) {
+    const parsed = parseBuiltinRoute(sel);
+    return parsed?.modelId ? String(parsed.modelId) : '';
+  }
+  return '';
+}
+
+/**
+ * 当前输入区指向的模型 id（Auto 时返回 ''）。
+ * @returns {string}
+ */
+function currentComposerModelId() {
+  return composerModelIdOfPick(composerModelState.pick);
+}
+
+/**
+ * 某个 pick 对应的模型路由（`builtin:<supplierId>:<modelId>` / `custom:<id>`；Auto 时 ''）。
+ * @param {{ autoMode?: boolean, selection?: string }|null|undefined} pick
+ * @returns {string}
+ */
+function composerRouteOfPick(pick) {
+  const p = pick && typeof pick === 'object' ? pick : {};
+  if (p.autoMode || p.selection === 'auto') return '';
+  const sel = String(p.selection || '');
+  return sel.startsWith('custom:') || sel.startsWith('builtin:') ? sel : '';
+}
+
+/**
+ * 某模型声明的「吃不吃思考档位」（'supported' / 'unsupported' / '' = 未检测）。
+ * 声明在模型设置里（检测按钮写入）;**按路由查**，同名模型不会互相串（见 thinking-effort.js）。
+ * @param {string} [model]
+ * @param {string} [route]
+ * @returns {string}
+ */
+function composerThinkingSupportOf(model, route) {
+  const api = thinkingEffortApi();
+  const id = String(model == null ? '' : model).trim();
+  const r = String(route == null ? '' : route).trim();
+  if (!api || typeof api.thinkingSupportFromSettings !== 'function') return '';
+  if (!r && !id) return '';
+  return api.thinkingSupportFromSettings(settings, id, r);
+}
+
+function thinkingLevelsForMenu() {
+  const api = thinkingEffortApi();
+  if (!api || typeof api.isThinkingSupported !== 'function') return [];
+  // 没检测过 / 声明不支持 → 控件整个不显示（也就不可能让用户选到会 400 的档）
+  const support = composerThinkingSupportOf(
+    currentComposerModelId(),
+    composerRouteOfPick(composerModelState.pick)
+  );
+  if (!api.isThinkingSupported(support)) return [];
+  return Array.isArray(api.THINKING_LEVELS) ? api.THINKING_LEVELS : [];
+}
+
+function thinkingLevelLabelOf(id) {
+  const api = thinkingEffortApi();
+  if (api && typeof api.thinkingEffortLabel === 'function') return api.thinkingEffortLabel(id);
+  return 'Default';
+}
+
+/** 档位 id → 上行拼写（'' = 不发字段）。 */
+function thinkingEffortValueOf(id) {
+  const api = thinkingEffortApi();
+  if (api && typeof api.thinkingEffortValue === 'function') return api.thinkingEffortValue(id);
+  return '';
+}
+
+function updateComposerThinkingTriggerLabel() {
+  const wrap = $('composer-think-wrap');
+  const trigger = $('composer-think-trigger');
+  const labelEl = $('composer-think-trigger-label');
+  const visible = thinkingLevelsForMenu().length > 0;
+  if (wrap) wrap.hidden = !visible;
+  if (trigger) trigger.disabled = !visible;
+  if (!labelEl) return;
+  const level = normalizeThinkingLevelValue(composerModelState.pick.thinking);
+  const answer = thinkingEffortValueOf(level);
+  const levelLabel = thinkingLevelLabelOf(level);
+  // 控件上只显示档位名（Default / Off / Low / Medium / High）：
+  // "这是思考档位" 由 title 与菜单说明，不占那一行的宽度
+  labelEl.textContent = levelLabel;
+  if (trigger) {
+    trigger.title = answer
+      ? `Thinking level: ${levelLabel} (sends reasoning_effort=${answer})`
+      : 'Thinking level (reasoning_effort): Default sends nothing — the model decides';
+  }
+}
+
+function renderComposerThinkingMenu() {
+  const menu = $('composer-think-menu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  const current = normalizeThinkingLevelValue(composerModelState.pick.thinking);
+  for (const level of thinkingLevelsForMenu()) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `composer-think-item${level.id === current ? ' active' : ''}`;
+    btn.dataset.level = level.id;
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', level.id === current ? 'true' : 'false');
+    const levelLabel = thinkingLevelLabelOf(level.id);
+    // 菜单只列档位名（Default / Off / Low / Medium / High）：上行拼写（`none` / `low` …）
+    // 是协议细节，用户选档时不需要读它；要解释看控件的 title。
+    btn.textContent = levelLabel;
+    btn.addEventListener('click', () => {
+      saveComposerModelPick({ thinking: level.id });
+      setComposerThinkingMenuOpen(false);
+    });
+    menu.appendChild(btn);
+  }
+}
+
+function setComposerThinkingMenuOpen(open) {
+  const menu = $('composer-think-menu');
+  const trigger = $('composer-think-trigger');
+  const next = !!open;
+  if (menu) menu.hidden = !next;
+  if (trigger) trigger.setAttribute('aria-expanded', next ? 'true' : 'false');
+}
+
+function initComposerThinkingPicker() {
+  const wrap = $('composer-think-wrap');
+  const trigger = $('composer-think-trigger');
+  updateComposerThinkingTriggerLabel();
+  renderComposerThinkingMenu();
+  if (trigger) {
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = $('composer-think-menu');
+      setComposerThinkingMenuOpen(!!(menu && menu.hidden));
+    });
+  }
+  document.addEventListener('click', (e) => {
+    const menu = $('composer-think-menu');
+    if (!menu || menu.hidden) return;
+    if (wrap && !wrap.contains(e.target)) setComposerThinkingMenuOpen(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    const menu = $('composer-think-menu');
+    if (e.key === 'Escape' && menu && !menu.hidden) setComposerThinkingMenuOpen(false);
+  });
 }
 
 function readSessionComposerModelsFromStorage() {
@@ -84,7 +260,9 @@ function loadComposerModelPickForSession(sessionId) {
 
 function saveComposerModelPick(pick, sessionId) {
   const sid = String(sessionId || currentSessionId || '').trim();
-  const normalized = normalizeComposerModelPick(pick);
+  // 合并而不是覆盖：各调用点只交代它改的那个键（模型 / 档位），
+  // 否则「换模型」会顺手把思考档位打回默认。
+  const normalized = normalizeComposerModelPick({ ...composerModelState.pick, ...(pick || {}) });
   composerModelState.pick = { ...normalized };
   if (sid) {
     sessionComposerModelPicks.set(sid, { ...normalized });
@@ -97,6 +275,8 @@ function saveComposerModelPick(pick, sessionId) {
     }
   }
   updateComposerModelTriggerLabel();
+  updateComposerThinkingTriggerLabel();
+  renderComposerThinkingMenu();
   renderComposerModelLists();
   if (typeof resolveContextTierId === 'function') {
     const tierId = resolveContextTierId({ sessionId: sid || undefined });
@@ -112,6 +292,8 @@ function saveComposerModelPick(pick, sessionId) {
 function activateComposerModelForSession(sessionId) {
   composerModelState.pick = loadComposerModelPickForSession(sessionId);
   updateComposerModelTriggerLabel();
+  updateComposerThinkingTriggerLabel();
+  renderComposerThinkingMenu();
   renderComposerModelLists();
   ensureComposerModelPickValid();
   if (typeof resolveContextTierId === 'function') {
@@ -139,6 +321,26 @@ function resolveComposerModelPickForSend(sessionId) {
     return loadComposerModelPickForSession(String(sessionId).trim());
   }
   return composerModelState.pick;
+}
+
+/**
+ * 本会话当前的思考档位（上行拼写，'' = 不发）。
+ *
+ * 为什么要有这个读口：主发送路径把档位放进 payload（`renderer-agent-send.js`），
+ * 但「继续 / 续跑 / 目标续跑」是从账本 checkpoint 恢复的、没有那份 payload ——
+ * 它们必须读**同一个**每会话选择，否则用户设了档位，点一次「继续」就静默失效。
+ */
+function resolveComposerThinkingEffortForSend(sessionId) {
+  const pick = resolveComposerModelPickForSend(sessionId);
+  const api = thinkingEffortApi();
+  if (!api || typeof api.isThinkingSupported !== 'function') return '';
+  // 与主发送路径同一个判据（按路由查声明）：模型没声明支持就不发（Main 还会再闸一次）
+  const support = composerThinkingSupportOf(
+    composerModelIdOfPick(pick),
+    composerRouteOfPick(pick)
+  );
+  if (!api.isThinkingSupported(support)) return '';
+  return thinkingEffortValueOf(pick.thinking);
 }
 
 function builtinRouteKey(supplierId, modelId) {
@@ -436,6 +638,14 @@ function resolveComposerModelForSend(text, opts = {}) {
   // 档位 / 预算按「真正发出去的那条 route」算：Auto 下 Renderer 与 Main 压缩才不会分叉
   if (typeof noteResolvedModelRoute === 'function') {
     noteResolvedModelRoute(opts.sessionId, resolved.route);
+  }
+  // 思考档位随这一轮的模型选择一起交给发送侧（默认档 → '' = 不发该字段）
+  // 只对声明支持思考档位的模型下发；Auto 解析出来的模型在这里才第一次可知。
+  resolved.thinkingEffort = thinkingEffortValueOf(pick.thinking);
+  const support = composerThinkingSupportOf(resolved.model, resolved.route);
+  const api = thinkingEffortApi();
+  if (!api || typeof api.isThinkingSupported !== 'function' || !api.isThinkingSupported(support)) {
+    resolved.thinkingEffort = '';
   }
 
   return resolved;
@@ -934,6 +1144,7 @@ function initComposerModelPicker() {
 
 function initComposerToolbar() {
   initComposerModelPicker();
+  initComposerThinkingPicker();
   initComposerPasteAndDrop();
   initComposerMentionMenu();
   initWorkspacePicker();
@@ -961,5 +1172,6 @@ function initComposerToolbar() {
 }
 
 window.activateComposerModelForSession = activateComposerModelForSession;
+window.resolveComposerThinkingEffortForSend = resolveComposerThinkingEffortForSend;
 window.cleanupSessionComposerModelPick = cleanupSessionComposerModelPick;
 window.loadComposerModelPickForSession = loadComposerModelPickForSession;

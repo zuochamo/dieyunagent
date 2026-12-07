@@ -691,7 +691,12 @@ async function withdrawUserTurn(msgIndex) {
   if (!canWithdrawUserTurn(msgIndex)) return;
   const msg = messages[msgIndex];
   if (!msg || msg.role !== 'user') return;
-  const meta = msg.meta || resolveUserFooterMeta(msg, msgIndex);
+  // 撤回用的 `undoTurnId` 必须走**合并后的页脚 meta**（`resolveUserFooterMeta`）：
+  // 它落在**助手消息**的 meta 里（落库的 user 消息只存 inputText / attachments）。
+  // 以前这里写的是 `msg.meta || resolveUserFooterMeta(...)`，而重载后的 user 消息一定有 meta
+  // （哪怕只有 inputText）→ 短路，`undoTurnId` 恒为 undefined → 点撤回只删消息、文件一动不动、
+  // 一条提示都没有（2026-12-06 用户报「SSH 模式撤回一直无效」的真因，与 worktree 无关）。
+  const meta = resolveUserFooterMeta(msg, msgIndex);
   const undoTurnId = meta.undoTurnId;
   const sessionId = currentSessionId;
   const removeCount =
@@ -745,12 +750,36 @@ async function withdrawUserTurn(msgIndex) {
           showAgentToast('记忆未同步', 'SQLite 消息删除失败，请稍后重试', { variant: 'error' });
         }
       }
-      if (!undoTurnId) return;
+      // 撤不回文件时必须**说出来**：静默 return 的结果是「消息删了、文件还在、用户以为撤回了」。
+      // 两种原因分别说清（文案在这里给，理由码由 Main 出，见 undo.can_rollback 的 reason）。
+      const cannotRestore = (reason) => {
+        const why =
+          reason === 'not-latest'
+            ? '该轮之后还有更新的一轮改动，只能从最后一轮往前撤。'
+            : reason === 'not-finalized'
+              ? '这一轮还没收尾，稍等再撤。'
+              : reason === 'already-rolled-back'
+                ? '这一轮的文件已经撤回过。'
+                : reason === 'disabled'
+                  ? '撤回功能未启用。'
+                  : '没找到这一轮的撤回记录（更早的会话可能没有）。';
+        showAgentToast('文件未撤回', `${why}消息已经撤回，文件改动仍保留。`, {
+          variant: 'info',
+          duration: 8000
+        });
+      };
+      if (!undoTurnId) {
+        cannotRestore('no-record');
+        return;
+      }
       const prep =
         typeof prepareTurnForWithdraw === 'function'
           ? await prepareTurnForWithdraw(undoTurnId, sessionId)
-          : { canRollbackFiles: false };
-      if (!prep.canRollbackFiles) return;
+          : { canRollbackFiles: false, reason: '' };
+      if (!prep.canRollbackFiles) {
+        cannotRestore(prep.reason || '');
+        return;
+      }
       showAgentToast('正在恢复文件', '撤回已在后台进行，请稍候…', { variant: 'info', duration: 4000 });
       const runWs =
         (typeof resolveSessionWorkspacePathSync === 'function' &&

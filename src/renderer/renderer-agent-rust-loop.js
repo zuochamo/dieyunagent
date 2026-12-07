@@ -1,4 +1,4 @@
-/* global window, fetch, settings, gwState, gatewayCall, showAgentToast, executeAgentTool, formatToolArgsBrief, summarizeToolResult, TRACE_DESKTOP_THOUGHT_CHARS, getEffectiveInputBudget, getContextWindowTokens, getMaxOutputTokens, getContextReserveTokens, resolveComposerModelForSend, getCustomModelApiConfig, captureTurnBatchCheckpoint, isMutatingAgentTool, currentSessionId, noteContextCompaction, noteComposerSessionUsage, resolveComposerUsageSessionId, streamChatCompletion, fetchChatCompletion, upsertSynthesisTraceRound, getCurrentUndoTurnId, getUndoTurnIdForSession, supplierDisplayName, normalizeAgentToolName, compactDiffForTrace, getAgentLimits, trackArtifactsFromTrace, resolveSessionWorkspacePath, isWeakAssistantReply, AgentRoundText, formatModelFooterLabel, humanizeModelId, dismissAgentContinueRows, maybeShowProposeToolPreview, agentApi, STREAM_IDLE_HINT_MS, STREAM_FIRST_TOKEN_HINT_MS, SUBAGENT_TOOL, createProgressFlush, settleAssistantBubbleAfterLoop */
+/* global window, fetch, settings, gwState, gatewayCall, showAgentToast, executeAgentTool, formatToolArgsBrief, summarizeToolResult, TRACE_DESKTOP_THOUGHT_CHARS, getEffectiveInputBudget, getContextWindowTokens, getMaxOutputTokens, getContextReserveTokens, resolveComposerModelForSend, resolveComposerThinkingEffortForSend, getCustomModelApiConfig, captureTurnBatchCheckpoint, isMutatingAgentTool, currentSessionId, noteContextCompaction, noteComposerSessionUsage, resolveComposerUsageSessionId, streamChatCompletion, fetchChatCompletion, upsertSynthesisTraceRound, getCurrentUndoTurnId, getUndoTurnIdForSession, supplierDisplayName, normalizeAgentToolName, compactDiffForTrace, getAgentLimits, trackArtifactsFromTrace, resolveSessionWorkspacePath, isWeakAssistantReply, AgentRoundText, formatModelFooterLabel, humanizeModelId, dismissAgentContinueRows, maybeShowProposeToolPreview, agentApi, STREAM_IDLE_HINT_MS, STREAM_FIRST_TOKEN_HINT_MS, SUBAGENT_TOOL, createProgressFlush, settleAssistantBubbleAfterLoop */
 'use strict';
 
 function isDieyunCoreReady() {
@@ -352,6 +352,21 @@ function formatLlmWaitLabel(kind, modelId) {
   }
   if (!name) return `${prefix}…`;
   return `${prefix} · ${name}…`;
+}
+
+/**
+ * 「压缩预检没成」那一行的文案（唯一来源）。
+ *
+ * 现行折叠是 core 内的确定性截短，唯一的失败形态是 RPC 出错（核心未就绪 / 版本不匹配）
+ * 或没东西可折。必须把真实原因说出来 —— 「未触发」的语义是「还没到该压的时候」，
+ * 与「压了但没成」完全不同（BUG-5 里 64 次 `未知 RPC: compaction.fold` 就显示成「未触发」）。
+ * @param {{ skipped?: string, foldError?: string, llmError?: string }} r
+ */
+function describeCompactionSkip(r) {
+  const code = String((r && r.skipped) || '').trim();
+  const raw = String((r && (r.foldError || r.llmError)) || '').trim();
+  const head = code === 'error' || code === 'rpc_error' ? '压缩失败' : `跳过（${code || '未知'}）`;
+  return raw ? `${head}：${raw.slice(0, 120)}` : head;
 }
 
 /**
@@ -840,26 +855,6 @@ async function chatCompletionWithToolsViaRust(payload, tools, options = {}) {
                 ? `messages 约 ${Math.round(before).toLocaleString()} → ${Math.round(after).toLocaleString()} tokens；工具定义另计，圆环仍可能偏红`
                 : '较早对话已摘要归档，可继续当前任务';
             showAgentToast('上下文已压缩', detail, { variant: 'info' });
-          } else if (ev.phase === 'compact_skipped') {
-            const skipReason = String((ev.data && ev.data.reason) || '');
-            const skipDetail =
-              skipReason === 'content_policy'
-                ? '内容审核拦截'
-                : typeof shortenCompactionLlmMessage === 'function'
-                  ? shortenCompactionLlmMessage(ev.data && ev.data.llmError)
-                  : '模型超时或失败';
-            patchRustBootSteps((steps) => {
-              rustBootStepStart(steps, 'compact_loop');
-              rustBootStepSkip(steps, 'compact_loop', skipDetail || '已跳过');
-              return steps;
-            });
-            showAgentToast(
-              skipReason === 'content_policy' ? '上下文压缩被供应商拦截' : '上下文压缩已跳过',
-              skipReason === 'content_policy'
-                ? '内容审核未通过，已跳过压缩继续请求。建议新开对话或缩短历史。'
-                : '摘要模型超时或失败，本轮继续用原对话。可新开对话或缩短历史后再试。',
-              { variant: 'warn' }
-            );
           } else if (ev.phase === 'delegate_start') {
             const toolsRows = mapDelegateTools(ev.data && ev.data.delegates);
             freezeLiveWithTools(toolsRows);
@@ -1026,14 +1021,11 @@ async function chatCompletionWithToolsViaRust(payload, tools, options = {}) {
     patchRustBootSteps((steps) => {
       if (preflightResult && preflightResult.compacted) {
         rustBootStepDone(steps, 'compact_preflight', '已压缩');
-      } else if (preflightResult && preflightResult.skipped === 'llm_error') {
-        rustBootStepSkip(
-          steps,
-          'compact_preflight',
-          shortenCompactionLlmMessage(preflightResult.llmError)
-        );
-      } else if (preflightResult && preflightResult.skipped === 'content_policy') {
-        rustBootStepSkip(steps, 'compact_preflight', '内容审核拦截');
+      } else if (preflightResult && preflightResult.skipped) {
+        // 折叠**没成**（RPC 报错 / 核心未就绪）与「还没到该压的时候」是两件事：
+        // 以前只有 `llm_error` / `content_policy` 两个已删除实现的死分支，其余一律显示
+        // 「未触发」—— 于是 64 次 `未知 RPC: compaction.fold` 在界面上看着像一切正常（BUG-5）。
+        rustBootStepSkip(steps, 'compact_preflight', describeCompactionSkip(preflightResult));
       } else {
         rustBootStepSkip(steps, 'compact_preflight', '未触发');
       }
@@ -1059,6 +1051,14 @@ async function chatCompletionWithToolsViaRust(payload, tools, options = {}) {
           tools: segmentBody.tools || tools || [],
           maxToolCalls: getAgentToolCallLimit(),
           maxRounds: getAgentMaxRounds(),
+          // 思考档位（'' = 不发）：主发送路径在 payload 里带下来；继续 / 续跑是从账本
+          // checkpoint 恢复的、没有 payload，那就读本会话的同一个选择（缺了就静默失效）。
+          // 枚举只有 `src/agent/thinking-effort.js` 一份。
+          reasoningEffort:
+            segmentBody.thinkingEffort ||
+            (typeof resolveComposerThinkingEffortForSend === 'function'
+              ? resolveComposerThinkingEffortForSend(options.sessionId)
+              : ''),
           taskTier: options.taskTier || undefined
         },
         apiConfig,
@@ -1096,6 +1096,17 @@ async function chatCompletionWithToolsViaRust(payload, tools, options = {}) {
       done = await runRustSegment(body);
       if (signal?.aborted) {
         throw toUserAbortError(new Error('已停止'), { trace: displayedTrace });
+      }
+      /**
+       * Main 取消了这条 run，而本端**没有**点停止 ⇒ 同一会话来了新消息（supersede，
+       * 见 Main `run-cancel-registry.claimSessionRun`：单写者，旧 run 被 abort 并等它收尾）。
+       *
+       * 必须在这里按「被中断」收尾：否则 `{aborted:true, content:''}` 会一路走到正常交付，
+       * 空正文交付会往**旧**气泡里补一句「本轮无正文」并落库 —— 用户看到的是「回答被替换成了
+       * 一句莫名其妙的话」（2026-12-07 并发 run 现场的观感之一）。
+       */
+      if (done && done.aborted) {
+        throw toUserAbortError(new Error('已被新消息中断'), { trace: displayedTrace });
       }
       if (done && done.overflowStopped) {
         finalContent =

@@ -1,5 +1,31 @@
-/* global window, document, $, uiText, gwState, closeConnectModal, isConnectModalOpen, openHelpModal, closeHelpModal, openSettingsSkillsPage, isHelpModalOpen, isSettingsModalOpen, isPeerTrustPromptOpen, dismissPeerTrustPrompt, setDialogMaximized, resetDialogMaximize, renderSuppliersList, matchesShortcut, renderShortcutsSettingsPage, syncShortcutLabels */
+/* global window, document, $, uiText, gwState, closeConnectModal, isConnectModalOpen, openHelpModal, closeHelpModal, openSettingsSkillsPage, isHelpModalOpen, isSettingsModalOpen, isPeerTrustPromptOpen, dismissPeerTrustPrompt, renderSuppliersList, matchesShortcut, renderShortcutsSettingsPage, syncShortcutLabels */
 'use strict';
+
+/**
+ * 设置里「返回上一层」的唯一入口：标题栏箭头（`settings-back`，最小化左边）。
+ *
+ * 子层（模型 / 向量 / 供应商编辑、定时任务编辑）打开时自己登记一个关闭函数，
+ * 箭头就出现；点箭头、换页、关掉设置都走 `closeSettingsLayer()` ——
+ * 谁也不用知道「现在开着的是哪一页的哪一层」。
+ *
+ * @type {null | (() => void)}
+ */
+let settingsLayerCloser = null;
+
+/** @param {null | (() => void)} closer */
+function setSettingsLayerCloser(closer) {
+  settingsLayerCloser = typeof closer === 'function' ? closer : null;
+  const btn = $('settings-back');
+  if (btn) btn.hidden = !settingsLayerCloser;
+}
+
+/** @returns {boolean} 真的收了一层？（Esc 用它决定还要不要继续关设置） */
+function closeSettingsLayer() {
+  const closer = settingsLayerCloser;
+  if (!closer) return false;
+  closer();
+  return true;
+}
 
 const panels = document.querySelectorAll('.tab-panel');
 const SETTINGS_TITLE_KEYS = {
@@ -9,6 +35,7 @@ const SETTINGS_TITLE_KEYS = {
   perms: ['settings_perms', '权限'],
   sandbox: ['settings_sandbox', '沙箱'],
   'agent-knowledge': ['settings_agent_knowledge', '知识'],
+  sessions: ['settings_sessions', '会话'],
   channels: ['settings_channels', '频道'],
   'shared-memory': ['settings_shared_memory', '共享记忆'],
   alive: ['settings_alive', '生命'],
@@ -85,7 +112,6 @@ function openSettingsShell() {
   closeExecuteModal();
   closeHelpModal();
   overlay.hidden = false;
-  setDialogMaximized('settings-overlay', 'settings-max');
   ensureSettingsSidebar();
   return true;
 }
@@ -109,7 +135,6 @@ function closeSettingsSkillsPage() {
 function closeExecuteModal() {
   const overlay = $('execute-overlay');
   if (overlay) overlay.hidden = true;
-  resetDialogMaximize('execute-overlay', 'execute-max');
 }
 
 function isExecuteModalOpen() {
@@ -142,6 +167,8 @@ function openExecuteModal(executeTab = 'anchor') {
 
 function switchSettingsTab(tab) {
   if (!tab) return;
+  // 换页就退出「新增/编辑（模型 / 向量 / 供应商）」那一层：标题栏的返回箭头只在这一层可见时才有意义
+  closeSettingsLayer();
   ensureSettingsSidebar();
   setSettingsNavActive((el) => el.dataset.settingsTab === tab);
   document.querySelectorAll('.settings-page').forEach((el) => {
@@ -162,6 +189,9 @@ function switchSettingsTab(tab) {
   }
   if (tab === 'channels' && typeof window.onChannelsSettingsTabShown === 'function') {
     window.onChannelsSettingsTabShown();
+  }
+  if (tab === 'sessions' && typeof window.onSessionsSettingsTabShown === 'function') {
+    window.onSessionsSettingsTabShown();
   }
   if (tab === 'shared-memory' && typeof window.onSharedMemorySettingsTabShown === 'function') {
     window.onSharedMemorySettingsTabShown();
@@ -188,7 +218,6 @@ function openPermissionsSettingsModal() {
   closeExecuteModal();
   closeHelpModal();
   overlay.hidden = false;
-  setDialogMaximized('settings-overlay', 'settings-max');
   ensureSettingsSidebar();
   switchSettingsTab('perms');
 }
@@ -199,6 +228,8 @@ function switchModelSettingsTab(tab) {
     if (typeof onGraphSettingsTabShown === 'function') onGraphSettingsTabShown();
     return;
   }
+  // 换模型标签同理：先退出编辑那一层，别把返回箭头带到别的页
+  closeSettingsLayer();
   setSettingsNavActive((el) => el.dataset.modelTab === modelTab);
   document.querySelectorAll('.settings-nav-item[data-model-tab]').forEach((el) => {
     el.classList.toggle('active', el.dataset.modelTab === modelTab);
@@ -227,7 +258,6 @@ function openModelSettingsModal(modelTab = 'defined') {
   closeExecuteModal();
   closeHelpModal();
   overlay.hidden = false;
-  setDialogMaximized('settings-overlay', 'settings-max');
   ensureSettingsSidebar();
   document.querySelectorAll('.settings-page').forEach((el) => {
     el.classList.toggle('active', el.dataset.settings === 'settings');
@@ -252,7 +282,6 @@ function openSettingsModal(tab) {
     return;
   }
   overlay.hidden = false;
-  setDialogMaximized('settings-overlay', 'settings-max');
   ensureSettingsSidebar();
   switchSettingsTab(tab);
 }
@@ -267,7 +296,8 @@ function closeSettingsModal() {
   if (overlay) {
     overlay.hidden = true;
   }
-  resetDialogMaximize('settings-overlay', 'settings-max');
+  // 关掉整个设置界面时把编辑那一层收回去：下次打开先看到列表
+  closeSettingsLayer();
 }
 
 function isSettingsSkillsPageOpen() {
@@ -275,6 +305,8 @@ function isSettingsSkillsPageOpen() {
 }
 
 function initSettingsShell() {
+  // 标题栏「返回上一层」箭头：动作是收掉当前登记的子层（见 setSettingsLayerCloser）
+  $('settings-back')?.addEventListener('click', closeSettingsLayer);
   const menuAppTrigger =
     document.getElementById('menu-app-trigger') || document.getElementById('menu-settings-trigger');
   if (menuAppTrigger) {
@@ -305,10 +337,10 @@ function initSettingsShell() {
   document.addEventListener('click', () => closeAllMenus());
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      const autoEd = $('automation-editor-overlay');
-      if (autoEd && !autoEd.hidden) closeAutomationEditor();
+      // 子层（模型 / 向量 / 供应商 / 定时任务编辑）先收一层；没有子层时再按 Esc 才关设置
+      if (closeSettingsLayer()) return;
       // 首次来信确认弹在最上层：Esc = 「先不看」（请求仍在面板待确认里）
-      else if (isPeerTrustPromptOpen()) dismissPeerTrustPrompt();
+      if (isPeerTrustPromptOpen()) dismissPeerTrustPrompt();
       else if (isConnectModalOpen()) closeConnectModal();
       else if (isHelpModalOpen()) closeHelpModal();
       else if (isSettingsModalOpen()) closeSettingsModal();

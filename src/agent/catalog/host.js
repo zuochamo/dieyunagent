@@ -49,11 +49,14 @@ const HOST_TOOLS = [
       name: 'host_exec',
       description:
         '在本机执行 Shell 命令，工作目录默认为当前工作空间（用 cwd 参数指定子目录，勿用 cd xxx &&）。' +
-        'Windows 下实际为 cmd.exe：分号 ; 会切断命令，禁止 python -c "a; b" 这类写法，请写临时 .py 再 python 运行。' +
+        'Windows 下实际为 cmd.exe：`;` **不是**命令分隔符（只有 & && || 是），`python -c "a; b"` 可以安全使用；' +
+        '需要多行代码时才落临时 .py 再运行。' +
+        '临时设环境变量一律用引号包裹 —— `set "K=V" & cmd`（写成 `set K=V & cmd` 会把 & 前的空格并进值里，' +
+        '下游报 invalid ... value，且错误指向变量名不指向空格）。' +
         '启动 GUI/长期运行程序（如 pythonw main.py）请设 detached=true，并用 cwd 指向项目目录，不要 start /B（会超时）。' +
         'Windows GUI 推荐：command=pythonw main.py，cwd=项目目录，detached=true。' +
         '长任务（编译/打包/渲染/训练，几分钟级）设 waitMs=180000：到点仍未结束会自动转后台继续跑（不会杀进程），' +
-        '返回 handle + 已产生的输出，再用 host_proc action=output 续读、action=kill 结束。' +
+        '返回 handle + 已产生的输出，再用 host_proc action=output 续读、action=kill 结束（本机与 SSH 远端同一套语义）。' +
         'detached=true 的返回体会带 handle（本机 hostproc-N / SSH 远端 sshproc-N），之后可用 host_proc 查看/读输出/结束；' +
         '远程 detached 的输出落在远端 /tmp/dieyun-host-proc/ 下，路径在返回值里。' +
         '默认在会话工作空间所在机器执行：SSH 会话里就是远端主机。要在叠云这台机器上跑（例：本机有 GUI/本机装了某工具/本机桌面文件），设 local=true。',

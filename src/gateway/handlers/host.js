@@ -19,8 +19,11 @@ const {
   listRemoteProcesses,
   takeSettledRemoteReports,
   readRemoteOutput,
+  waitRemoteProcess,
   killRemoteProcess
 } = require('../remote-processes');
+// 等待窗口与超时上限同源（本机 runShell 也读这一份），别在 handler 里另写数字
+const { clampExecTimeoutMs } = require('../../exec-limits');
 
 function createHostHandlers(d) {
   const {
@@ -171,6 +174,131 @@ function createHostHandlers(d) {
             handle: res.id,
             logPath: res.logPath,
             hint: `用 host_proc action=output id=${res.id} 读输出（可加 waitMs），action=kill id=${res.id} 结束。`
+          };
+        }
+        // 长任务语义（与本机 `runShell(keepOnTimeout)` 同一口径）：先脱管起成句柄，再等一个时间窗。
+        //
+        // 为什么不能在远端直接 `exec(command, timeoutMs)` 然后指望它自己收尾：SSH 通道一超时就被
+        // 关掉，**输出和句柄一起丢** —— 命令其实还在远端跑，模型却只看到「远程命令超时」，只能
+        // 换更长的 timeoutMs 在前台干等（2026-12-05 现场：`waitMs=180000` 的长任务在 90s 被砍，
+        // 模型改成 `timeoutMs=600000` + `sleep` 轮询，两轮各卡 9.5 分钟无任何输出）。
+        // 等待窗口的上限/默认值走 `exec-limits`，与 timeoutMs 是同一份数字来源。
+        const waitWindowRaw = Number(waitMs);
+        const waitWindowMs =
+          Number.isFinite(waitWindowRaw) && waitWindowRaw > 0
+            ? clampExecTimeoutMs(waitWindowRaw)
+            : keepOnTimeout === true
+              ? clampExecTimeoutMs(timeoutMs)
+              : 0;
+        if (waitWindowMs > 0) {
+          const ssh = requireSshForCall();
+          const handleSessionId = sessionId || getActiveCallSessionId() || undefined;
+          const started = await startRemoteDetached({
+            ssh,
+            cwd: workDir,
+            command,
+            sessionId: handleSessionId,
+            timeoutMs
+          });
+          // 没拿到 pid = 这次启动没成（cd 失败 / bash -c 立刻退出），别回一个用不了的句柄
+          if (started.code !== 0 || !started.pid) {
+            return {
+              code: started.code || 1,
+              stdout: String(started.stderr || ''),
+              stderr: started.stderr || '',
+              remote: true,
+              hint: `启动失败：先确认 cwd「${workDir}」在远端存在、命令本身能跑；日志在 ${started.logPath}。`
+            };
+          }
+          const deadline = Date.now() + waitWindowMs;
+          let done = null;
+          while (Date.now() < deadline) {
+            // 用户点了「停止」：远端进程也得跟着结束（本机 runShell 的 keepOnTimeout 同语义）
+            if (runAbortSignal && runAbortSignal.aborted) {
+              try {
+                await killRemoteProcess({ ssh, id: started.id, sessionId: handleSessionId });
+              } catch {
+                /* 停不掉也要如实抛出「已停止」，别把结果说成成功 */
+              }
+              const e = new Error('已停止');
+              e.name = 'AbortError';
+              e.code = 'SHELL_ABORTED';
+              e.retryable = false;
+              e.suggestedFix = '这是用户主动停止，不是命令本身失败；不要原样重跑，先确认是否还需要执行。';
+              throw e;
+            }
+            // 每片 ≤5s：一次 ssh exec 里把「等到结束」做完（不本地轮询），同时让「停止」在 5s 内生效
+            done = await waitRemoteProcess({
+              ssh,
+              id: started.id,
+              sessionId: handleSessionId,
+              waitMs: Math.max(1000, Math.min(5000, deadline - Date.now()))
+            });
+            if (!done.ok || !done.alive) break;
+          }
+          if (!done || !done.ok) {
+            // 等的时候连接抖了：命令已经跑起来了，不能谎报失败 —— 交句柄，让模型用 host_proc 续读
+            return {
+              code: null,
+              stdout: '',
+              stderr: String((done && done.error) || ''),
+              remote: true,
+              stillRunning: true,
+              pid: started.pid,
+              handle: started.id,
+              logPath: started.logPath,
+              errorCode: (done && done.errorCode) || 'PROC_STATUS_UNKNOWN',
+              hint:
+                '无法确认远端进程是否结束，命令仍在远端运行（结果未知≠没执行）。' +
+                `用 host_proc action=output id=${started.id} 读输出、action=kill id=${started.id} 结束。`
+            };
+          }
+          if (done.alive) {
+            // 到点还在跑：与本机 keepOnTimeout 完全一致 —— 不杀进程，交句柄 + 已产生的输出
+            return {
+              code: null,
+              stdout: done.stdout,
+              stderr: done.stderr,
+              remote: true,
+              timedOut: true,
+              stillRunning: true,
+              pid: started.pid,
+              handle: started.id,
+              waitedMs: waitWindowMs,
+              logPath: started.logPath,
+              hint:
+                `命令超过 ${waitWindowMs}ms 仍未结束，已转入后台继续运行（未终止）。` +
+                `用 host_proc action=output id=${started.id} 读后续输出，action=kill id=${started.id} 结束。`
+            };
+          }
+          // 窗口内跑完：与前台执行同样的形状（code / stdout / stderr / 截断信息）。
+          // 日志读不到时不能把空串当结论 —— 那是「结果不可读」，不是「命令没输出」。
+          if (done.outputUnreadable === true) {
+            return {
+              code: done.exitCode,
+              stdout: '',
+              stderr: '',
+              remote: true,
+              outputUnreadable: true,
+              errorCode: 'PROC_OUTPUT_UNREADABLE',
+              pid: started.pid,
+              handle: started.id,
+              logPath: started.logPath,
+              hint:
+                '远端进程已结束，但日志文件读不到（SFTP 被禁或连接抖动）：这次没有任何可读输出。' +
+                `不要据此判断命令成功或失败 —— 用 host_proc action=output id=${started.id} 或 fs_read_file 读 ${started.logPath} 再确认。`
+            };
+          }
+          return {
+            code: done.exitCode,
+            stdout: done.stdout,
+            stderr: done.stderr,
+            remote: true,
+            truncated: done.truncated === true,
+            droppedChars: done.droppedChars,
+            ...(done.truncated === true
+              ? { hint: '输出超过上限，只保留了尾部；要更多请缩小范围（head / tail / grep）。' }
+              : {})
           };
         }
         const r = await requireSshForCall().exec(command, workDir, timeoutMs);

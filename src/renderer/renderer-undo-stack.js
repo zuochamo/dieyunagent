@@ -121,30 +121,35 @@ async function capturePlanApplyForUndo(turnId, paths, workspaceRoot, sessionId) 
   }
 }
 
+/**
+ * 这一轮现在能不能按「回合」撤回文件。
+ * @returns {Promise<{ can: boolean, reason: string }>} `reason` 是主进程给的理由码（no-record /
+ *   not-latest / not-finalized / already-rolled-back），撤回失败时界面据此说人话。
+ */
 async function canRollbackTurn(turnId, sessionId) {
   const sid = String(sessionId || currentSessionId || '').trim();
-  if (!gwState.authed || !sid || !turnId) return false;
+  if (!gwState.authed || !sid || !turnId) return { can: false, reason: 'no-record' };
   try {
     const r = await gatewayCall('undo.can_rollback', { sessionId: sid, turnId });
-    return !!(r && r.can);
+    return { can: !!(r && r.can), reason: String((r && r.reason) || '') };
   } catch {
-    return false;
+    return { can: false, reason: 'gateway' };
   }
 }
 
 /** Finalize an in-flight turn when possible so file rollback can proceed (no-op if already ready). */
 async function prepareTurnForWithdraw(turnId, sessionId) {
   const sid = String(sessionId || currentSessionId || '').trim();
-  if (!gwState.authed || !sid || !turnId) return { canRollbackFiles: false };
-  let allowed = await canRollbackTurn(turnId, sid);
-  if (allowed) return { canRollbackFiles: true };
+  if (!gwState.authed || !sid || !turnId) return { canRollbackFiles: false, reason: 'no-record' };
+  let gate = await canRollbackTurn(turnId, sid);
+  if (gate.can) return { canRollbackFiles: true, reason: '' };
   try {
     await finalizeTurnUndo(turnId, sid);
   } catch (e) {
     console.warn(e);
   }
-  allowed = await canRollbackTurn(turnId, sid);
-  return { canRollbackFiles: !!allowed };
+  gate = await canRollbackTurn(turnId, sid);
+  return { canRollbackFiles: !!gate.can, reason: gate.reason || '' };
 }
 
 async function rollbackTurnFiles(turnId, sessionId, runWorkspaceRoot) {

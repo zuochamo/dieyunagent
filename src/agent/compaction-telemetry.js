@@ -23,9 +23,13 @@ const COMPACTION_TELEMETRY_FILE = 'compaction-telemetry.jsonl';
 const TRIGGER_AUTO = 'auto';
 const TRIGGER_FORCE = 'force';
 
-/** 结果：compacted = 真的折短了 messages；noop = 触发过但这次没有可折的内容 */
+/** 结果：compacted = 真的折短了 messages；noop = 触发过但这次没有可折的内容；
+ *  failed = 这次折叠**没成**（RPC 报错 / 超时 / 核心未就绪）—— 必须与「没事可折」分开，
+ *  否则失败会被聚合成分母里的一个 noop，面板上看不出异常（2026-12-05 BUG-5：64 次
+ *  `未知 RPC: compaction.fold` 全被记成 noop，近 70 天没人发现折叠已失效）。 */
 const RESULT_COMPACTED = 'compacted';
 const RESULT_NOOP = 'noop';
+const RESULT_FAILED = 'failed';
 
 /** 跳过明细入库前的截断长度：够定位病因，又不至于把堆栈灌满日志。 */
 const DETAIL_MAX_CHARS = 200;
@@ -94,6 +98,8 @@ function compactionTelemetryRow(input = {}) {
   // 只在真触发过时留痕：`triggered` 由 Rust 折叠器给（越过触发线或 force）
   if (!payload.triggered) return null;
   const compacted = !!payload.compacted;
+  // 「RPC 失败」不是「没有可折的内容」：有 foldError 就是这次折叠没成。
+  const failed = !compacted && !!String(payload.foldError || '').trim();
 
   const tokensBefore = Number(payload.tokensBefore) || 0;
   const tokensAfter = Number(payload.tokensAfter) || 0;
@@ -108,7 +114,7 @@ function compactionTelemetryRow(input = {}) {
   return {
     sessionId: scopeId || undefined,
     trigger: force ? TRIGGER_FORCE : TRIGGER_AUTO,
-    result: compacted ? RESULT_COMPACTED : RESULT_NOOP,
+    result: compacted ? RESULT_COMPACTED : failed ? RESULT_FAILED : RESULT_NOOP,
     reason: compacted ? undefined : skipReason(payload),
     detail: payload.foldError ? String(payload.foldError).slice(0, DETAIL_MAX_CHARS) : undefined,
     tokensBefore: tokensBefore || undefined,
@@ -129,10 +135,27 @@ function roundRate(numerator, denominator) {
 }
 
 /**
+ * 旧版本写下的失败行：`result` 还是 `noop`，但 `detail` 里是 RPC 报错。
+ *
+ * 为什么能这么判：`detail` 只在 `payload.foldError` 非空时写入，而 foldError 只由
+ * `compaction-main.js` 的 catch（RPC 失败）产生；真正「没有可折的内容」那条路径不带 detail。
+ * 不做这一层，修好写入口之后面板仍会把过去那批失败行算成「没事可折」——
+ * 恰好盖住 BUG-5 要暴露的那次故障。
+ * @param {Record<string, any>} row
+ */
+function isLegacyFoldFailure(row) {
+  return !!row && row.result === RESULT_NOOP && !!String(row.detail || '').trim();
+}
+
+/**
  * 汇总最近 `limit` 次折叠尝试。
  *
  * 「压缩次数」= 触发的尝试数（本文件的窗口行数）；成功率 = 成功 / 次数。
  * 未触发不入窗口，所以不存在「成功率被空转轮次稀释」的问题。
+ *
+ * 三态分开数：`ok`（真折短了）/ `failed`（压了但没成：RPC 报错、核心未就绪）/
+ * `noop`（触发过但没有可折的内容）。后两者**不能合并**：前者是故障，后者是配置或
+ * 内容形态问题，面板上「失败 N 次」必须是前者。
  *
  * @param {string} userDataPath
  * @param {number} [limit]
@@ -148,6 +171,7 @@ function summarizeCompactionTelemetry(userDataPath, limit = 200, sessionId = '')
     forced: 0,
     ok: 0,
     failed: 0,
+    noop: 0,
     successRate: 0,
     savedTokensTotal: 0,
     savedTokensAvg: 0,
@@ -168,6 +192,7 @@ function summarizeCompactionTelemetry(userDataPath, limit = 200, sessionId = '')
     let forced = 0;
     let ok = 0;
     let failed = 0;
+    let noop = 0;
     let savedTokensTotal = 0;
     let savedRows = 0;
     let elapsedMsTotal = 0;
@@ -182,22 +207,29 @@ function summarizeCompactionTelemetry(userDataPath, limit = 200, sessionId = '')
       if (row.trigger === TRIGGER_FORCE) forced += 1;
       else auto += 1;
       elapsedMsTotal += Number(row.ms) || 0;
-      const succeeded = row.result === RESULT_COMPACTED;
-      if (succeeded) {
+      if (row.result === RESULT_COMPACTED) {
         ok += 1;
         const saved = Number(row.savedTokens) || 0;
         if (saved > 0) {
           savedTokensTotal += saved;
           savedRows += 1;
         }
-      } else {
+      } else if (row.result === RESULT_FAILED || isLegacyFoldFailure(row)) {
+        // 「压了但没成」才叫失败；`noop`（触发过、但没有可折的内容）不是失败 ——
+        // 混在一起会让面板把「预算/触发比配错了」和「折叠根本没跑起来」说成同一个数。
+        //
+        // `isLegacyFoldFailure`：本文件早先把 RPC 失败写成 `result:'noop'`，
+        // 于是历史行仍显示成「没事可折」（BUG-5 的 64 次 `未知 RPC: compaction.fold`）。
+        // 判据是行里带 `detail` —— 只有 foldError 才会写它，真 noop 行没有。
         failed += 1;
-        const reason = String(row.reason || 'no_foldable');
+        const reason = String(row.reason || 'unknown');
         reasonMap.set(reason, (reasonMap.get(reason) || 0) + 1);
+      } else {
+        noop += 1;
       }
     }
 
-    const attempted = ok + failed;
+    const attempted = ok + failed + noop;
     const byReason = [...reasonMap.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, MAX_REASONS)
@@ -210,6 +242,7 @@ function summarizeCompactionTelemetry(userDataPath, limit = 200, sessionId = '')
       forced,
       ok,
       failed,
+      noop,
       successRate: roundRate(ok, attempted),
       savedTokensTotal,
       savedTokensAvg: savedRows ? Math.round(savedTokensTotal / savedRows) : 0,

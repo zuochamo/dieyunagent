@@ -87,6 +87,10 @@ function isEndpointBusy(endpoint) {
  */
 async function bootHeadless(opts) {
   const log = opts.log || (() => {});
+  // 循环停滞（RUN_STALL / RUN_STALL_ABORT）与 run 生命周期（run.start / run.end）必须进服务日志：
+  // run 卡在某个 await 上时，除了这几行没有任何痕迹（无下一轮请求、无 trace、无报错）。
+  // 桌面端在 `main-entry.js` 注入同一份（electron-log）；两侧都只做注入，判据与文案在 runner 里。
+  require('../agent/rust-loop-runner').setLoopRunnerLog((m) => log.warn(m));
   // 目录解析只有 app-paths 一处：`DIEYUN_USER_DATA` > `--user-data` > 平台默认。
   const userData = resolveUserDataDir({ overrideDir: opts.userData });
   fs.mkdirSync(userData, { recursive: true });

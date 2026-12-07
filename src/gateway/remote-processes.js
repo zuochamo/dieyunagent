@@ -21,6 +21,8 @@ const {
   clampNumber,
   pickOutputWindow
 } = require('./host-control');
+// 等待窗口的上限/默认值只有一份（与本机 runShell 同源），别在这里另写数字
+const { clampExecTimeoutMs } = require('../exec-limits');
 
 /** 远端后台输出落盘目录（/tmp 是远程允许根之一，可直接 fs_read_file）。 */
 const LOG_DIR = '/tmp/dieyun-host-proc';
@@ -28,7 +30,7 @@ const HANDLE_MAX = 200;
 const POLL_MS = 250;
 
 /** @type {Map<string, { id: string, pid: number | null, command: string, cwd: string, sessionId: string,
- *   startedAt: number, logPath: string, errLogPath: string, exited: boolean }>} */
+ *   startedAt: number, logPath: string, errLogPath: string, statusPath: string, exited: boolean }>} */
 const handles = new Map();
 let handleSeq = 0;
 
@@ -111,20 +113,57 @@ async function readLogTail(ssh, filePath, tailBytes = OUTPUT_BUFFER_MAX) {
   try {
     const st = await ssh.sftpStat(filePath);
     const size = Number(st && st.size) || 0;
-    if (!size) return { text: '', bytes: 0 };
+    if (!size) return { text: '', bytes: 0, ok: true };
     const start = Math.max(0, size - tailBytes);
     const { buf } = await ssh.sftpReadFile(filePath, tailBytes, start);
-    return { text: buf.toString('utf8'), bytes: size };
+    return { text: buf.toString('utf8'), bytes: size, ok: true };
   } catch {
-    return { text: '', bytes: 0 };
+    // `ok:false` 是「读不到」，与「文件在、但确实没输出」是两件事：
+    // 前者不能当成「命令跑完没说话」上报（SFTP 被禁 / 抖动时最常见）。
+    return { text: '', bytes: 0, ok: false };
   }
 }
 
 /**
+ * 读远端后台进程的退出码（启动时 `echo $? > <statusPath>` 落下的那个）。
+ * 进程还没结束 / 文件缺失时返回 null —— 「不知道」和「退出码 0」是两件事。
+ */
+async function readRemoteExitCode(ssh, rec) {
+  if (!rec || !rec.statusPath) return null;
+  try {
+    const st = await ssh.sftpStat(rec.statusPath);
+    const size = Number(st && st.size) || 0;
+    if (!size) return null;
+    const { buf } = await ssh.sftpReadFile(rec.statusPath, 32, 0);
+    const n = Number.parseInt(String(buf.toString('utf8')).trim(), 10);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 「等到进程结束或窗口用尽」的远端脚本：判活口径与 probeAlive 同一份（组或 pid）。 */
+function buildWaitScript(pid, seconds) {
+  const p = Number(pid);
+  const secs = Math.max(1, Math.ceil(seconds));
+  return (
+    `end=$(( $(date +%s) + ${secs} ))` +
+    `; while kill -0 -${p} 2>/dev/null || kill -0 ${p} 2>/dev/null; do` +
+    ` if [ "$(date +%s)" -ge "$end" ]; then echo ALIVE; exit 0; fi; sleep 0.5; done` +
+    '; echo DEAD'
+  );
+}
+
+/**
  * 远端 detached 启动：建日志目录 → setsid 生效则自成会话（可按组杀）→ 立即返回 pid。
+ *
+ * 退出码落到 `<status>` 文件：后台句柄拿不到 ssh 的 exit-status，而 `host_exec waitMs`
+ * 在窗口内跑完时必须能像前台一样报 code（否则「成功」和「崩了」在模型眼里一样）。
+ * `echo $?` 必须写在被 `bash -c` 包起来的那段里 —— 写在外面拿到的是启动脚本自己的退出码。
+ *
  * @param {{ ssh: any, cwd?: string, command: string, sessionId?: string, timeoutMs?: number }} opts
  * @returns {Promise<{ id: string, pid: number | null, logPath: string, errLogPath: string,
- *   code: number, stderr: string }>}
+ *   statusPath: string, code: number, stderr: string }>}
  */
 async function startRemoteDetached(opts = {}) {
   const { ssh } = opts;
@@ -133,14 +172,19 @@ async function startRemoteDetached(opts = {}) {
   const stamp = `${Date.now()}-${handleSeq}`;
   const logPath = `${LOG_DIR}/bg-${stamp}.out.log`;
   const errLogPath = `${LOG_DIR}/bg-${stamp}.err.log`;
+  const statusPath = `${LOG_DIR}/bg-${stamp}.status`;
   const redirect = `</dev/null >${shellQuoteSingle(logPath)} 2>${shellQuoteSingle(errLogPath)}`;
+  // 命令包在子 shell 里再写 `$?`：命令自己调 `exit 3` / 被 `set -e` 打断时，直接拼
+  // `cmd; echo $? > status` 会连 echo 都跑不到（状态文件缺失 → 退出码永远「不知道」）。
+  // 子 shell 也顺带与本机 runShell 同义：每条命令本来就是一个独立 shell。
+  const inner = `(\n${command}\n)\necho $? > ${shellQuoteSingle(statusPath)}`;
   // 整体包一层 `{ … }`：exec 的前缀是 `cd <cwd> && <script>`，不包的话 cd 失败后脚本仍会
   // 因为内部的 `;` 继续跑，于是「工作目录不存在」会变成「在 HOME 里悄悄起了一份」。
   // 组内用 `& else` / `& fi`（`&` 自己就是列表分隔符，不能拼成 `&;`）。
   const script =
     `{ mkdir -p ${shellQuoteSingle(LOG_DIR)}` +
-    `; if command -v setsid >/dev/null 2>&1; then setsid bash -c ${shellQuoteSingle(command)} ${redirect} & ` +
-    `else bash -c ${shellQuoteSingle(command)} ${redirect} & fi` +
+    `; if command -v setsid >/dev/null 2>&1; then setsid bash -c ${shellQuoteSingle(inner)} ${redirect} & ` +
+    `else bash -c ${shellQuoteSingle(inner)} ${redirect} & fi` +
     '; echo $!; }';
 
   const r = await ssh.exec(script, opts.cwd || null, Math.min(30000, Number(opts.timeoutMs) || 15000));
@@ -154,6 +198,7 @@ async function startRemoteDetached(opts = {}) {
     startedAt: Date.now(),
     logPath,
     errLogPath,
+    statusPath,
     exited: false,
     /** 远端句柄全部来自后台启动：模型手上只有 handle，结束时需要补报一次（见 takeSettledRemoteReports）。 */
     awaitReport: true,
@@ -164,7 +209,15 @@ async function startRemoteDetached(opts = {}) {
     handles.set(id, rec);
     pruneHandles();
   }
-  return { id, pid: rec.pid, logPath, errLogPath, code: Number(r.code) || 0, stderr: String(r.stderr || '') };
+  return {
+    id,
+    pid: rec.pid,
+    logPath,
+    errLogPath,
+    statusPath,
+    code: Number(r.code) || 0,
+    stderr: String(r.stderr || '')
+  };
 }
 
 /**
@@ -233,13 +286,14 @@ async function takeSettledRemoteReports(opts = {}) {
   for (const rec of settled.slice(0, limit)) {
     const out = await readLogTail(opts.ssh, rec.logPath, tailBytes);
     const err = await readLogTail(opts.ssh, rec.errLogPath, tailBytes);
+    const exitCode = await readRemoteExitCode(opts.ssh, rec);
     rec.exited = true;
     rec.reportedAt = Date.now();
     jobs.push({
       id: rec.id,
       command: rec.command,
       detached: true,
-      exitCode: null,
+      exitCode,
       startedAt: rec.startedAt,
       alive: false,
       stdout: String(out.text || '').trim(),
@@ -267,7 +321,12 @@ async function readRemoteOutput(opts = {}) {
   const snapshot = async () => {
     const out = await readLogTail(opts.ssh, rec.logPath);
     const err = await readLogTail(opts.ssh, rec.errLogPath);
-    return { stdout: out.text, stderr: err.text, bytes: out.bytes + err.bytes };
+    return {
+      stdout: out.text,
+      stderr: err.text,
+      bytes: out.bytes + err.bytes,
+      unreadable: !out.ok || !err.ok
+    };
   };
 
   const alive = async () => {
@@ -301,12 +360,14 @@ async function readRemoteOutput(opts = {}) {
     pid: rec.pid,
     command: rec.command,
     alive: running,
-    exitCode: null,
+    exitCode: running ? null : await readRemoteExitCode(opts.ssh, rec),
     exited: !running,
     stdout: so.text.trim(),
     stderr: se.text.trim(),
     offset: { stdout: so.next, stderr: se.next },
     truncated: so.more || se.more,
+    // 日志读不到（SFTP 被禁 / 抖动）：空 stdout 不是「没输出」
+    outputUnreadable: snap.unreadable === true,
     waitedMs,
     logPath: rec.logPath,
     remote: true
@@ -315,12 +376,99 @@ async function readRemoteOutput(opts = {}) {
     result.hint = `远端进程已结束；完整日志在 ${rec.logPath}（可 fs_read_file）。`;
     // 模型自己读过了：下一轮不必再补报一遍
     if (!rec.reportedAt) rec.reportedAt = Date.now();
+  } else if (result.outputUnreadable) {
+    result.hint = `这次读不到日志（SFTP 被禁或连接抖动），不代表进程没输出：稍后用 host_proc action=output 再读，或 fs_read_file ${rec.logPath}。`;
   } else if (!result.stdout && !result.stderr) {
     result.hint = '暂无输出。长任务可能还在初始化；可用 waitMs（如 30000）等待新输出。';
   } else {
     result.hint = '进程仍在运行，上面是到目前为止的输出。';
   }
   return result;
+}
+
+/**
+ * 等远端进程结束（最多等 `waitMs`），返回与前台执行同形的结果。
+ *
+ * 这是 `host_exec waitMs` 的远端实现：本地 `runShell(keepOnTimeout)` 能做到「等到时间窗，
+ * 到点没结束就交后台句柄」，远端原先做不到 —— 只能把整条命令塞进一次 ssh exec，
+ * 一旦超过 `timeoutMs` 通道被关，**输出和句柄一起丢**，模型只剩「远程命令超时」可猜。
+ *
+ * 形状与 `readRemoteOutput` 刻意不同：这里只关心「结束了没有」，不按「有新输出」提前返回。
+ *
+ * @param {{ ssh: any, id?: number | string, pid?: number, sessionId?: string,
+ *   waitMs?: number, tailBytes?: number }} opts
+ */
+async function waitRemoteProcess(opts = {}) {
+  const found = findHandle(opts);
+  if (found.error) return found.error;
+  const rec = found.rec;
+  const startedAt = Date.now();
+  const windowMs = clampExecTimeoutMs(opts.waitMs);
+  const tailBytes = clampNumber(opts.tailBytes, 1024, OUTPUT_BUFFER_MAX, OUTPUT_TAIL_DEFAULT);
+
+  const probe = async () => {
+    if (rec.exited || !rec.pid) return false;
+    const aliveMap = await probeAlive(opts.ssh, [rec]);
+    const isAlive = aliveMap.get(Number(rec.pid)) ?? true;
+    if (!isAlive) rec.exited = true;
+    return isAlive;
+  };
+
+  let alive = await probe();
+  if (alive && rec.pid) {
+    // 一次 exec 里把「等到结束」做完：本地轮询 600s 会开出上千条通道，而 ssh exec 自带超时
+    try {
+      const r = await opts.ssh.exec(
+        buildWaitScript(rec.pid, Math.ceil(windowMs / 1000)),
+        null,
+        windowMs + 15000
+      );
+      const verdict = String(r.stdout || '').trim();
+      if (verdict === 'DEAD') {
+        alive = false;
+        rec.exited = true;
+      } else if (verdict === 'ALIVE') {
+        alive = true;
+      } else {
+        alive = await probe(); // 回包看不懂（连接抖动 / 脚本被中断）就按 kill -0 再问一次
+      }
+    } catch {
+      alive = await probe();
+    }
+  }
+
+  const out = await readLogTail(opts.ssh, rec.logPath, tailBytes);
+  const err = await readLogTail(opts.ssh, rec.errLogPath, tailBytes);
+  const exitCode = alive ? null : await readRemoteExitCode(opts.ssh, rec);
+  const droppedChars = Math.max(0, Number(out.bytes || 0) - Buffer.byteLength(String(out.text || ''), 'utf8'));
+  /**
+   * 已经确认结束 → 记「已投递过一次」，与 `readRemoteOutput` 同一口径：
+   * 调用方（`host_exec waitMs`）这一次已经拿到 code / stdout，下一轮系统提示的
+   * 「后台任务已结束」块不许把同一条重复注入（`takeSettledRemoteReports` 的筛选就是
+   * `!rec.reportedAt`）。不加这一行，长任务在窗口内跑完会**每条都补报一次**。
+   */
+  if (!alive && !rec.reportedAt) rec.reportedAt = Date.now();
+  return {
+    ok: true,
+    id: rec.id,
+    pid: rec.pid,
+    command: rec.command,
+    alive,
+    exitCode,
+    exited: !alive,
+    stdout: String(out.text || '').trim(),
+    stderr: String(err.text || '').trim(),
+    truncated: droppedChars > 0,
+    droppedChars,
+    /**
+     * 日志读不到（SFTP 被禁 / 抖动）：上面的空 stdout **不是**「命令没输出」，
+     * 是「结果不可读」。调用方必须据此提示用 `host_proc` / `fs_read_file` 再取。
+     */
+    outputUnreadable: !out.ok || !err.ok,
+    waitedMs: Date.now() - startedAt,
+    logPath: rec.logPath,
+    remote: true
+  };
 }
 
 /**
@@ -362,12 +510,15 @@ function resetRemoteHandlesForTest() {
   handleSeq = 0;
 }
 
+// `readRemoteExitCode` / `buildWaitScript` 只在本模块内用（`waitRemoteProcess` 与
+// `takeSettledRemoteReports`），不对外导出 —— 零引用的导出面只会让人以为可以绕开这里。
 module.exports = {
   LOG_DIR,
   startRemoteDetached,
   listRemoteProcesses,
   takeSettledRemoteReports,
   readRemoteOutput,
+  waitRemoteProcess,
   killRemoteProcess,
   resetRemoteHandlesForTest
 };

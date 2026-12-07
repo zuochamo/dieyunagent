@@ -50,6 +50,11 @@ pub struct DriveSpec {
     /// 能力表声明：这个模型**脱了工具也要求**回传思考（`echoReasoning`）。
     /// 出站投影据此决定要不要给 assistant 消息补 `reasoning_content`。
     pub echo_reasoning: bool,
+    /// 思考档位的**上行拼写**（`reasoning_effort`；`None` = 不发该字段）。
+    ///
+    /// 拼写由宿主 `thinking-effort.js` 决定，内核不认识档位语义 —— 它只把值并进
+    /// 出站请求体（唯一作者 `agent::outbound::project_body`）。
+    pub reasoning_effort: Option<String>,
 }
 
 /// run 生命周期的唯一收尾点：驱动器的**两条出口**（Ok / Err）都要把账本里的 run 删掉。
@@ -185,8 +190,9 @@ pub async fn drive(
         // 「思考回传」有两个作者 —— R2 之前 Node 的 `round.prepare` 就在干这件事。
         {
             let has_tools = matches!(body.get("tools"), Some(serde_json::Value::Array(t)) if !t.is_empty());
-            let spec = outbound::OutboundSpec::new(spec.stream, spec.echo_reasoning, has_tools);
-            outbound::project_body(&mut body, spec);
+            let outbound_spec = outbound::OutboundSpec::new(spec.stream, spec.echo_reasoning, has_tools)
+                .with_reasoning_effort(spec.reasoning_effort.clone());
+            outbound::project_body(&mut body, &outbound_spec);
         }
 
         let outcome = match llm::chat_completion(
@@ -275,14 +281,38 @@ fn looks_like_context_overflow(text: &str) -> bool {
         .any(|pattern| t.contains(pattern.as_str()))
 }
 
-/// 上游「这张图不支持」的常见措辞。
+/// 上游「这张图不支持」的常见措辞：`SUBJECT ∧ REJECT` 两段子串都命中才算。
+///
+/// 为什么不放进 `agent-shared.json`：那份文件的用途是「Node 与 Rust **两侧都用**
+/// 的词表」。自从自愈（摘图重发）搬进内核，Node 侧就没有消费者了 —— 原先抄在
+/// `guardrails-shared.js` 的 `isLlmImageRejectedError` / `parseRejectedImageMessageIndices` /
+/// `dropRejectedChatImagesForApi` 三个帮手无人调用，已删除。判定只有这一份实现，
+/// 词表就留在这一份实现里。
+///
+/// `REJECT` 里的 `image data rejected` / `replace the image` / `too large` 来自实测文案
+/// （上游 code 11135：`Please start a new conversation, replace the image, and try again.`）
+/// —— 旧词表 `unsupported|invalid|not supported|upload` 一个都不含，于是不自愈、整轮 400 失败。
+///
+/// `SUBJECT` 是必须的：`invalid api key` / `max_tokens too large` 这类无关 400
+/// 也含 `invalid` / `too large`，没有「提到图片」这个前置就会误摘图。
+const IMAGE_REJECT_SUBJECTS: &[&str] = &["image", "vision", "media type"];
+const IMAGE_REJECT_WORDS: &[&str] = &[
+    "unsupported",
+    "invalid",
+    "not supported",
+    "upload",
+    "image data rejected",
+    "replace the image",
+    "image format",
+    "image size",
+    "image dimensions",
+    "too large",
+];
+
 fn looks_like_image_reject(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
-    (t.contains("image") || t.contains("vision"))
-        && (t.contains("unsupported")
-            || t.contains("invalid")
-            || t.contains("not supported")
-            || t.contains("upload"))
+    IMAGE_REJECT_SUBJECTS.iter().any(|p| t.contains(p))
+        && IMAGE_REJECT_WORDS.iter().any(|p| t.contains(p))
 }
 
 /// `llm::Outcome` → 账本入参。参数统一序列化成字符串：账本不解析工具参数，只搬运。

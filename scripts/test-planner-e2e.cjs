@@ -10,7 +10,8 @@
  * 关键断言是 `maxWorkerConcurrent`：假 LLM 服务端数「同一时刻在跑的 worker 请求数」。
  * 它必须是 2 —— 这是「并发真的发生了」而不是「代码里写了个 Promise.all」的证据。
  *
- * 需要 dieyun-core 可执行文件（target/debug 或 DIEYUN_CORE_BIN）；没有则 SKIP。
+ * 需要 dieyun-core 可执行文件（target/debug 或 DIEYUN_CORE_BIN）；没有则**失败**
+ * （见 `scripts/lib/test-skip.cjs`：缺前置不许静默通过，确实要放过用 DIEYUN_TEST_ALLOW_SKIP=1）。
  * 需要 git 在 PATH 里。
  */
 
@@ -20,6 +21,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { skipOrFail } = require('./lib/test-skip.cjs');
 
 const { createCoreBridge } = require('../src/core-bridge');
 const { resolveDieyunCoreBinary } = require('../src/core-bridge-path');
@@ -394,8 +396,10 @@ async function runPipelineCase(opts) {
 async function main() {
   const bin = coreBinaryPath();
   if (!fs.existsSync(bin)) {
-    console.log('SKIP planner-e2e（没有 dieyun-core 可执行文件；先 npm run pack:dieyun-core）');
-    return;
+    skipOrFail(
+      `未找到 dieyun-core 可执行文件（${bin}），planner 并发管线无法端到端验证`,
+      'npm run pack:dieyun-core，或设 DIEYUN_CORE_BIN 指向已构建的 dieyun-core'
+    );
   }
   await runPipelineCase({ bin, gitRepo: true });
   await runPipelineCase({ bin, gitRepo: false });

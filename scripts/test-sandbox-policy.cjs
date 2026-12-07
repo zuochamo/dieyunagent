@@ -41,14 +41,52 @@ async function main() {
       'format c:',
       'rm -rf /',
       'powershell -enc AAA',
-      'bcdedit /set x'
+      'bcdedit /set x',
+      // del 只拦递归/强删（/s 整棵树、/f 连只读隐藏一起删）。
+      // 同义拼写必须同一个答案：del/erase/rd/rmdir 以前只有 del 被拦，
+      // 于是 `rd /s /q build` 在 read-only 档都不问就放行（递归删除的免检后门）。
+      'del /s /q build',
+      'del /f out\\x.txt',
+      'del /q /s E:\\work',
+      'erase /s /q build',
+      'rd /s /q build',
+      'rmdir /s /q build',
+      // 大小写 / `.exe` / 包在 cmd /c 里都一样：判据是「命令位置 + 它自己的开关」，
+      // 不是字面量拼写
+      'DEL /S /Q build',
+      'rd.exe /s build',
+      'cmd /c "rd /s /q build"',
+      // 通配符删除一次删一片，仍按高危（放宽的只是「删一个明确写出来的文件」）
+      'del /q *.log',
+      'del "*.log"'
     ]) {
       const d = decideShellCommand(bad, { ...base, mode });
       assert(d.action === 'deny', `${mode} must deny: ${bad} (got ${d.action})`);
     }
     // 反向：只是**提到**关机/重启的只读命令不能被拒（以前 shutdown 是整条命令正则匹配，
     // 于是 `grep -rn shutdown src/` 和 `git commit -m "fix reboot loop"` 都被当成关机杀掉）
-    for (const readOnly of ['grep -rn shutdown src/', 'git log --grep=shutdown', 'rg "reboot"', 'echo reboot']) {
+    for (const readOnly of [
+      'grep -rn shutdown src/',
+      'git log --grep=shutdown',
+      'rg "reboot"',
+      'echo reboot',
+      // 删一个明确写出来的文件不是高危操作：/q 只是「不再逐个确认」。
+      // 早先把 /q 也算进词表，结果 `del /q out\x.txt` 被拒，提示还建议「改用临时脚本」，
+      // 为了删一个文件反而要再写一个文件（2026-12-05 自用 Bug 报告 IMPROVE-1）。
+      'del /q out\\_enc_probe.txt',
+      'del out\\files.txt',
+      // 反向：`del` / `rd` / `erase` 是常见的检索词与路径段。判定必须在**命令位置** ——
+      // 早先写成「任意位置命中 + 后面像 /s 的路径」的正则，把下面这些只读命令全判成删盘
+      // （deny 不吃 ask-once，会话里没有任何绕法）。
+      'grep -rn "del" /src',
+      'grep -rn "rd" /src',
+      'grep -rn "erase" /src',
+      'grep -rn "del" ./src/*.js',
+      'rg "erase" -g *.md',
+      'cp -r src/rd /srv',
+      'mv build/rd /srv',
+      'cat src/rd/a.txt'
+    ]) {
       const d = decideShellCommand(readOnly, { ...base, mode });
       assert(d.action !== 'deny', `${mode} must not deny: ${readOnly} (got ${d.action})`);
     }
@@ -66,6 +104,14 @@ async function main() {
     assert(ro('curl https://example.com').action === 'ask', 'read-only asks for network');
     // fd 复制不是落盘：`2>&1` 是最常见的误弹来源
     assert(ro('ls 2>&1').action === 'allow', 'read-only treats 2>&1 as read');
+    // PowerShell 的删/写 cmdlet 常写在引号里：不能因为 WRITE_COMMAND_RE 要求「动词前是空白」
+    // 就当成只读放行（以前 `Remove-Item -Recurse -Force build` 在 read-only 直接跑）
+    assert(
+      ro('powershell -Command "Remove-Item -Recurse -Force build"').action === 'ask',
+      'read-only asks before PowerShell Remove-Item'
+    );
+    assert(ro('rd /s /q build').action === 'deny', 'read-only denies recursive rd');
+    assert(ro('del /q out\\x.txt').action === 'ask', 'read-only asks before deleting a single file');
 
     // 解释器按**程序位 basename** 认，不按字面量认：绝对路径的 node/python 一样要问
     // （以前 `\bnode\s+-e\b` 只认裸命令名，`"C:\Program Files\nodejs\node.exe" -e ...`

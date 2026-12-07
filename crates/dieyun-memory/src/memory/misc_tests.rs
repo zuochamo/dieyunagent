@@ -133,6 +133,52 @@ pub(crate) fn delete_turn_messages_cascades_and_retitles() {
     let first_id = store.list_messages_after_id(0, 10).unwrap()[0]["id"].as_i64().unwrap();
     let out = store.delete_turn_messages(&session.id, &[first_id], None).unwrap();
     assert_eq!(out["deleted"].as_i64(), Some(1));
+    // 删之前先留档：会话行与标题都还在，原文必须还能找回来（2026-12-05 BUG-7）
+    assert!(out["archivedId"].as_i64().is_some(), "删除必须留下归档行");
+    let found = store
+        .search_compaction_folded("第一条用户消息", None, Some(&session.id), 10, 200)
+        .unwrap();
+    assert_eq!(
+        found["results"].as_array().map(|a| a.len()),
+        Some(1),
+        "被撤回的原文要能从 compaction_archives.folded_text 读回来"
+    );
+    // 检索口必须能分清来源：撤回的原文 ≠ 被压缩摘要吞掉的旧输出
+    assert_eq!(
+        found["results"][0]["kind"].as_str(),
+        Some("turn_delete"),
+        "撤回留档的 kind 要在检索结果里体现，否则会被当成压缩历史引用"
+    );
+
+    // 撤回留档**不是压缩摘要**：`recent_compaction_archives`（系统提示「上一轮压缩背景」的
+    // 唯一读口）里看不到它，也不会把紧邻的一次真折叠摘要挤掉。
+    // 反例（本用例钉住的 bug）：留档里带了一句人话 summary，于是撤一次之后每一轮系统提示
+    // 都出现「【本会话压缩摘要】… 被撤回的原文」，而真摘要被 `limit:1` 挡掉。
+    assert!(
+        store.recent_compaction_archives(&session.id, 5).unwrap().is_empty(),
+        "撤回留档不许冒充压缩摘要"
+    );
+    store
+        .save_compaction_archive(CompactionArchiveInput {
+            session_id: Some(session.id.clone()),
+            workspace_path: None,
+            tokens_before: Some(120_000),
+            tokens_after: Some(40_000),
+            summary: Some(json!("折叠：120000 → 40000 token（L2）")),
+            folded_transcript: None,
+            folded_text: None,
+        })
+        .unwrap();
+    let recent = store.recent_compaction_archives(&session.id, 1).unwrap();
+    assert_eq!(
+        recent.len(),
+        1,
+        "真折叠摘要必须仍然是最近一条（撤回留档不能占位）"
+    );
+    assert_eq!(
+        recent[0]["summary_text"].as_str(),
+        Some("折叠：120000 → 40000 token（L2）")
+    );
     assert_eq!(
         store.get_session(&session.id).unwrap().unwrap().title.as_deref(),
         Some("第二条用户消息"),
@@ -154,6 +200,15 @@ pub(crate) fn delete_turn_messages_cascades_and_retitles() {
     // 空 sessionId 不静默成功
     let bad = store.delete_turn_messages("  ", &[1], None).unwrap();
     assert_eq!(bad["ok"], json!(false));
+
+    // 消息被撤空后，会话仍要留在列表里（否则只有标题没有消息的会话在侧栏查无此人，
+    // 归档原文也点不进去 —— 2026-12-05 BUG-7 在界面上的那一半）
+    store.delete_turn_messages(&session.id, &[], Some(5)).unwrap();
+    let listed = store.list_sessions(50, false).unwrap();
+    assert!(
+        listed.iter().any(|r| r.id == session.id),
+        "只有归档原文的会话也必须出现在列表里"
+    );
 
     let _ = std::fs::remove_file(&db);
 }

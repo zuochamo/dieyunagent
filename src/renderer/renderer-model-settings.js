@@ -1,4 +1,4 @@
-/* global window, document, $, fetch, escapeHtml, openModelSettingsModal, renderComposerModelLists, renderSuppliersList, updateComposerModelTriggerLabel, refreshContextProgress, resetCompactionInstances, refreshComposerBuiltinModels, clearBuiltinModelsCache, migrateLegacyBuiltinEnabledToSuppliers, showAgentToast, mountSelectMenu, ensureSelectMenu, gatewayCall, currentSessionId, uiText */
+/* global window, document, $, fetch, escapeHtml, openModelSettingsModal, renderComposerModelLists, renderComposerThinkingMenu, updateComposerThinkingTriggerLabel, renderSuppliersList, updateComposerModelTriggerLabel, refreshContextProgress, resetCompactionInstances, refreshComposerBuiltinModels, clearBuiltinModelsCache, migrateLegacyBuiltinEnabledToSuppliers, showAgentToast, mountSelectMenu, ensureSelectMenu, gatewayCall, currentSessionId, uiText, setSettingsLayerCloser */
 'use strict';
 
 function applyModelRuntimePreset(presetId) {
@@ -58,6 +58,11 @@ async function bootstrapModelSettingsFromDisk() {
     if (typeof refreshBuiltinModelsAfterSettingsChange === 'function') {
       refreshBuiltinModelsAfterSettingsChange();
     }
+    // 磁盘上的声明可能比本地镜像新（另一窗口 / 手改 / headless 写过）：
+    // `settings` 刚被整体替换，思考档位控件的显隐必须按新数据重算，
+    // 否则升级首启时「该出现的控件不出现」，要切一次模型才恢复。
+    if (typeof updateComposerThinkingTriggerLabel === 'function') updateComposerThinkingTriggerLabel();
+    if (typeof renderComposerThinkingMenu === 'function') renderComposerThinkingMenu();
   }
   await syncModelSettingsToMain();
 }
@@ -93,6 +98,63 @@ var supplierEditorEnabledModels = {};
 var supplierEditorModelModalities = {};
 var supplierEditorContextTier = 'default';
 var supplierEditorContextTierByModel = {};
+/**
+ * 每个模型的「吃不吃思考档位」声明（模型 id → 'supported' / 'unsupported'）。
+ * 声明存进供应商的 `thinkingSupportByModel`（按模型 id，重新检测模型也不会丢），
+ * 输入区据此决定显不显示思考档位（见 `src/agent/thinking-effort.js`）。
+ */
+var supplierEditorThinkingByModel = {};
+/**
+ * 供应商编辑器的「世代」：每次打开 / 关闭自增。
+ * 思考档位检测要发 6 个请求（几秒到十几秒），期间用户完全可能关掉编辑器去开另一个供应商 ——
+ * 迟到的结果必须**丢弃**，否则会写进别人的草稿。
+ */
+var supplierEditorGeneration = 0;
+/** 「添加/编辑模型」表单里当前这个模型的思考档位声明。 */
+var definedModelEditorThinkingSupport = '';
+/**
+ * 模型编辑器的「世代」：每次打开 / 关闭自增。
+ * 为什么不能只比 `editingDefinedModelId`：新增模型时它是 `null`，
+ * 「关闭 → 再点添加」还是 `null` —— 迟到的旧结果会正好落进新表单。
+ */
+var definedModelEditorGeneration = 0;
+
+/** 检测结果 → 一句人话（三个来源同一个说法：设置页两处 + 之后回看）。 */
+function describeThinkingSupport(res) {
+  const support = res && res.support;
+  const reason = String((res && res.reason) || '').trim();
+  const label =
+    support === 'supported'
+      ? '支持思考档位'
+      : support === 'unsupported'
+        ? '不支持（这个参数被模型忽略）'
+        : '判不了';
+  return reason ? `${label}：${reason}` : label;
+}
+
+function thinkingSupportShortLabel(support) {
+  if (support === 'supported') return '思考：支持';
+  if (support === 'unsupported') return '思考：不支持';
+  return '检测思考';
+}
+
+/**
+ * 检测一个模型的思考档位（`model.detect_thinking`：Main 拿一道推理题，none / high 各发 3 遍比对思考 token）。
+ *
+ * 为什么按钮而不是自动：这是一次真实推理请求（每个模型两次），且结论依赖上游是否
+ * 回 `completion_tokens_details.reasoning_tokens` —— 只能按需点，不能开箱偷偷跑。
+ */
+async function detectThinkingFor(params) {
+  return gatewayCall('model.detect_thinking', {
+    // 两处调用方字段名不同：供应商行给 modelId，模型编辑器里的配置对象叫 name —— 都认
+    model: params.model || params.name,
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey,
+    headers: params.headers,
+    userAgent: params.userAgent,
+    sessionId: currentSessionId
+  });
+}
 
 /** Context 档位下拉的选项：档位集合是运行时配置（window.MODEL_RUNTIME_PRESETS），故由 JS 生成。 */
 function populateContextTierMenu(menu, value, { includeInherit = false, includeAutoInfer = false } = {}) {
@@ -216,6 +278,10 @@ function updateSettingsFromModelLists() {
   saveSettings(settings);
   renderComposerModelLists();
   updateComposerModelTriggerLabel();
+  // 思考档位控件的显隐取决于「这个模型声明了支持没有」：保存完必须立刻重算，
+  // 否则用户刚检测完、点保存回到输入区，控件还是旧状态（要切一次模型才出现）。
+  if (typeof updateComposerThinkingTriggerLabel === 'function') updateComposerThinkingTriggerLabel();
+  if (typeof renderComposerThinkingMenu === 'function') renderComposerThinkingMenu();
 }
 
 /**
@@ -435,11 +501,71 @@ function renderSupplierEditorModelList() {
     track.className = 'toggle-switch-track';
     label.appendChild(input);
     label.appendChild(track);
+    // 思考档位：每个模型一行声明（点一次发两次极小请求，见 detectSupplierModelThinking）
+    const thinkBtn = document.createElement('button');
+    thinkBtn.type = 'button';
+    thinkBtn.className = 'ghost-btn supplier-model-think-btn';
+    const support = supplierEditorThinkingByModel[modelId] || '';
+    thinkBtn.textContent = thinkingSupportShortLabel(support);
+    thinkBtn.title =
+      support === 'supported'
+        ? '已检测：支持思考档位（输入区会出现 Default / Off / Low / Medium / High）。点一下重新检测。'
+        : support === 'unsupported'
+          ? '已检测：不支持（这个模型忽略 reasoning_effort），输入区不会出现思考档位。点一下重新检测。'
+          : '检测这个模型吃不吃 reasoning_effort：拿一道需要推理的题，用「关思考 / 努力思考」各发几遍小请求（约 5–15 秒）。点「检测模型」时会自动把每个模型都测一遍。';
+    thinkBtn.dataset.thinkingSupport = support;
+    thinkBtn.addEventListener('click', () => {
+      detectSupplierModelThinking(modelId, thinkBtn).catch(() => {});
+    });
     row.appendChild(name);
     row.appendChild(modality);
     row.appendChild(tierWrap);
+    row.appendChild(thinkBtn);
     row.appendChild(label);
     list.appendChild(row);
+  }
+}
+
+/**
+ * 检测某个供应商模型的思考档位：结果只写进编辑器的草稿（点「保存」才落盘）。
+ * 端点 / key / 请求头都取当前编辑器里的值 —— 刚改完地址就能立刻测。
+ */
+async function detectSupplierModelThinking(modelId, btn) {
+  const { baseUrl, apiKey, userAgent, headers } = collectSupplierEditorConfig();
+  if (!baseUrl) {
+    setSupplierEditorDetectStatus('请先填写接口地址，再检测思考档位', false);
+    return;
+  }
+  const gen = supplierEditorGeneration;
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '检测中…';
+  }
+  try {
+    const res = await detectThinkingFor({ model: modelId, baseUrl, apiKey, userAgent, headers });
+    // 编辑器已被关掉 / 换成另一个供应商：这条迟到的结果只能丢弃
+    if (gen !== supplierEditorGeneration) return;
+    const support =
+      res && res.support === 'supported'
+        ? 'supported'
+        : res && res.support === 'unsupported'
+          ? 'unsupported'
+          : '';
+    if (support) supplierEditorThinkingByModel[modelId] = support;
+    else delete supplierEditorThinkingByModel[modelId];
+    setSupplierEditorDetectStatus(
+      `${modelId}：${describeThinkingSupport(res)}`,
+      support === 'supported'
+    );
+    renderSupplierEditorModelList();
+  } catch (err) {
+    if (gen !== supplierEditorGeneration) return;
+    setSupplierEditorDetectStatus(`思考档位检测失败：${err && err.message ? err.message : err}`, false);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
   }
 }
 
@@ -544,6 +670,7 @@ function collectSupplierEditorConfig() {
 }
 
 async function detectSupplierModelsForEditor() {
+  const gen = supplierEditorGeneration;
   const cfg = collectSupplierEditorConfig();
   if (!cfg.baseUrl) {
     setSupplierEditorDetectStatus('请先填写接口地址', false);
@@ -563,6 +690,9 @@ async function detectSupplierModelsForEditor() {
       headers: renderProbeHeaders(cfg.headers, cfg.name),
       validate: true
     });
+    // 拉列表期间用户可能关掉编辑器去开另一个供应商：迟到的结果一律丢弃
+    // （否则 A 的模型列表会被写进 B 的草稿）
+    if (gen !== supplierEditorGeneration) return;
     if (!res || !res.ok) {
       throw new Error((res && res.error) || '拉取失败');
     }
@@ -585,20 +715,120 @@ async function detectSupplierModelsForEditor() {
     const removed = res.removed || 0;
     let msg = `检测到 ${supplierEditorModels.length} 个可用模型`;
     if (removed > 0) msg += `（剔除 ${removed} 个不可用）`;
+    // 重新拉列表后，已下架模型的思考档位声明要一起清掉：
+    // 留着会在保存时写进配置（幽灵条目），统计「几个支持」也会算错。
+    const liveIds = new Set(
+      supplierEditorModels.map((m) => String((m && m.id) || '')).filter(Boolean)
+    );
+    for (const modelId of Object.keys(supplierEditorThinkingByModel)) {
+      if (!liveIds.has(modelId)) delete supplierEditorThinkingByModel[modelId];
+    }
     setSupplierEditorDetectStatus(msg, true);
     renderSupplierEditorModelList();
+    // 列表一出来就把每个模型的「吃不吃思考档位」自动测一遍（用户不用一个个点）。
+    // 单独 try：思考档位这一步整体失败，不该把刚拉到的模型列表一起清空。
+    try {
+      await autoDetectSupplierThinking(cfg, gen);
+    } catch {
+      // ignore
+    }
   } catch (err) {
+    if (gen !== supplierEditorGeneration) return;
     supplierEditorModels = [];
     supplierEditorEnabledModels = {};
     supplierEditorModelModalities = {};
     renderSupplierEditorModelList();
     setSupplierEditorDetectStatus(`检测失败：${err.message || err}`, false);
   } finally {
-    setSupplierEditorDetecting(false);
+    if (gen === supplierEditorGeneration) setSupplierEditorDetecting(false);
   }
 }
 
+/** 语音转写 / 合成没有 chat 端点语义：拿 chat 请求去测只会 400，直接跳过。 */
+function isNonChatModalityForThinking(modality) {
+  const m = String(modality || '').trim();
+  return m === 'speech' || m === 'tts';
+}
+
+/** 自动检测最多测这么多个模型：模型多到几十个时，一次拉完就是几百个请求。 */
+const THINKING_AUTO_DETECT_MAX = 12;
+
+/**
+ * 「检测模型」之后**自动**测一遍思考档位（每个模型一次 `model.detect_thinking`）。
+ *
+ * 为什么跟着检测模型一起做：模型列表是批量刷出来的，让用户再逐个点「检测思考」不现实。
+ * 边界：
+ *  - 只测 chat 类模型（语音转写 / 合成跳过）；
+ *  - 最多 `THINKING_AUTO_DETECT_MAX` 个，多出来的留给行上的按钮（一个模型 6 个请求，几十个就是几百个）；
+ *  - 并发 2 个模型（每个模型内部 6 个请求已并行，再多容易撞网关限流）；
+ *  - 单个模型失败不影响其它，最后统一报一句「几个失败，可点行上的按钮重试」；
+ *  - 结果只写进编辑器草稿：**点「保存」才落盘**（状态栏会提醒）。
+ */
+async function autoDetectSupplierThinking(cfg, gen) {
+  const targets = supplierEditorModels
+    .map((m) => String(m.id || ''))
+    .filter(Boolean)
+    .filter((id) => !isNonChatModalityForThinking(getSupplierEditorModelModality(id)));
+  if (!targets.length) return;
+  const stale = () => gen !== supplierEditorGeneration;
+  const batch = targets.slice(0, THINKING_AUTO_DETECT_MAX);
+  const skipped = targets.length - batch.length;
+  const total = batch.length;
+  let done = 0;
+  let failed = 0;
+  const progress = () => {
+    if (stale()) return;
+    setSupplierEditorDetectStatus(`正在检测思考档位 ${done}/${total}…`);
+  };
+  progress();
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < batch.length && !stale()) {
+      const modelId = batch[cursor];
+      cursor += 1;
+      try {
+        const res = await detectThinkingFor({
+          model: modelId,
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          userAgent: cfg.userAgent,
+          headers: renderProbeHeaders(cfg.headers, modelId)
+        });
+        // 编辑器已关掉 / 换了一个供应商：迟到结果丢弃，写进去就是别人的草稿
+        if (stale()) return;
+        const support =
+          res && res.support === 'supported'
+            ? 'supported'
+            : res && res.support === 'unsupported'
+              ? 'unsupported'
+              : '';
+        if (support) supplierEditorThinkingByModel[modelId] = support;
+        else delete supplierEditorThinkingByModel[modelId];
+      } catch {
+        // 单个模型失败（限流 / 超时 / 该模型不支持 chat）不该让整批停
+        failed += 1;
+      }
+      done += 1;
+      if (stale()) return;
+      renderSupplierEditorModelList();
+      progress();
+    }
+  };
+  const lanes = Math.min(2, batch.length);
+  await Promise.all(Array.from({ length: lanes }, () => worker()));
+  if (stale()) return;
+  // 统计只数本批测的模型（旧条目已在重拉列表时清掉，这里再兜一层）
+  const supported = batch.filter((id) => supplierEditorThinkingByModel[id] === 'supported').length;
+  const failNote = failed ? `，${failed} 个没测出来（可点行上的按钮重试）` : '';
+  const skipNote = skipped ? `；还有 ${skipped} 个未测（点行上的按钮单独测）` : '';
+  setSupplierEditorDetectStatus(
+    `检测完成：${total} 个模型，${supported} 个支持思考档位${failNote}${skipNote}（点「保存」才会记住）`,
+    true
+  );
+}
+
 function openSupplierEditor(id) {
+  supplierEditorGeneration += 1;
   setSupplierEditorDetecting(false);
   editingSupplierId = id || null;
   supplierEditorModels = [];
@@ -606,6 +836,7 @@ function openSupplierEditor(id) {
   supplierEditorModelModalities = {};
   supplierEditorContextTier = 'default';
   supplierEditorContextTierByModel = {};
+  supplierEditorThinkingByModel = {};
   const supplier = (settings.modelSuppliers || []).find((s) => s.id === id) || {
     name: '',
     baseUrl: '',
@@ -626,6 +857,7 @@ function openSupplierEditor(id) {
   supplierEditorModelModalities = { ...(supplier.modelModalities || {}) };
   supplierEditorContextTier = normalizeContextTierId(supplier.contextTier);
   supplierEditorContextTierByModel = { ...(supplier.contextTierByModel || {}) };
+  supplierEditorThinkingByModel = { ...(supplier.thinkingSupportByModel || {}) };
   populateContextTierMenu(ensureSupplierEditorContextTierMenu(), supplierEditorContextTier);
   const savedIds = Object.keys(supplierEditorEnabledModels);
   supplierEditorModels = savedIds.map((modelId) => ({ id: modelId }));
@@ -635,23 +867,29 @@ function openSupplierEditor(id) {
       : '尚未检测。可点「检测模型」拉取列表。'
   );
   renderSupplierEditorModelList();
-  $('supplier-editor-overlay').hidden = false;
+  setModelEditorLayer('builtin', true);
 }
 
 function closeSupplierEditor() {
+  supplierEditorGeneration += 1;
   setSupplierEditorDetecting(false);
-  $('supplier-editor-overlay').hidden = true;
+  setModelEditorLayer('builtin', false);
   editingSupplierId = null;
   supplierEditorModels = [];
   supplierEditorEnabledModels = {};
   supplierEditorModelModalities = {};
   supplierEditorContextTier = 'default';
   supplierEditorContextTierByModel = {};
+  supplierEditorThinkingByModel = {};
 }
 
 function saveSupplierFromEditor() {
   const { name, baseUrl, apiKey, userAgent } = collectSupplierEditorConfig();
-  if (!baseUrl) return;
+  // 必填校验自己做：编辑层不是 <form>（外层 `#settings-form` 占了那个位置），没有原生提交拦截
+  if (!baseUrl) {
+    setSupplierEditorDetectStatus('接口地址必填', false);
+    return;
+  }
   // 格式写错时停下并提示，而不是静默丢弃用户刚填的内容
   const checkedHeaders = readHeadersFromEditorChecked('supplier-editor-headers');
   if (checkedHeaders.error) {
@@ -665,6 +903,7 @@ function saveSupplierFromEditor() {
   const enabledModels = {};
   const modelModalities = {};
   const contextTierByModel = {};
+  const thinkingSupportByModel = {};
   for (const m of supplierEditorModels) {
     const modelId = String(m.id || '');
     if (!modelId) continue;
@@ -672,6 +911,8 @@ function saveSupplierFromEditor() {
     modelModalities[modelId] = getSupplierEditorModelModality(modelId);
     const perTier = getSupplierEditorModelContextTier(modelId);
     if (perTier) contextTierByModel[modelId] = perTier;
+    const support = supplierEditorThinkingByModel[modelId];
+    if (support) thinkingSupportByModel[modelId] = support;
   }
   for (const [modelId, enabled] of Object.entries(supplierEditorEnabledModels)) {
     if (!(modelId in enabledModels)) {
@@ -679,6 +920,8 @@ function saveSupplierFromEditor() {
       modelModalities[modelId] = getSupplierEditorModelModality(modelId);
       const perTier = getSupplierEditorModelContextTier(modelId);
       if (perTier) contextTierByModel[modelId] = perTier;
+      const support = supplierEditorThinkingByModel[modelId];
+      if (support) thinkingSupportByModel[modelId] = support;
     }
   }
   const suppliers = [...(settings.modelSuppliers || [])];
@@ -691,7 +934,8 @@ function saveSupplierFromEditor() {
     contextTier,
     enabledModels,
     modelModalities,
-    contextTierByModel
+    contextTierByModel,
+    thinkingSupportByModel
   };
   // 请求修饰字段按需落盘：未配置时保持配置干净，不写空对象
   if (userAgent) next.userAgent = userAgent;
@@ -716,29 +960,21 @@ function deleteSupplierFromEditor() {
 function initSupplierEditor() {
   const addBtn = $('supplier-add');
   if (addBtn) addBtn.addEventListener('click', () => openSupplierEditor());
-  const closeBtn = $('supplier-editor-close');
-  const cancelBtn = $('supplier-editor-cancel');
   const deleteBtn = $('supplier-editor-delete');
   const detectBtn = $('supplier-editor-detect');
-  const form = $('supplier-editor-form');
-  if (closeBtn) closeBtn.addEventListener('click', closeSupplierEditor);
-  if (cancelBtn) cancelBtn.addEventListener('click', closeSupplierEditor);
+  const saveBtn = $('supplier-editor-save');
   if (deleteBtn) deleteBtn.addEventListener('click', deleteSupplierFromEditor);
   if (detectBtn) {
     detectBtn.addEventListener('click', () => {
       detectSupplierModelsForEditor().catch(() => {});
     });
   }
-  if (form) {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      saveSupplierFromEditor();
-    });
-  }
+  if (saveBtn) saveBtn.addEventListener('click', () => saveSupplierFromEditor());
   renderSuppliersList();
 }
 
 function openDefinedModelEditor(id) {
+  definedModelEditorGeneration += 1;
   editingDefinedModelId = id || null;
   const model = settings.customModels.find((m) => m.id === id) || {
     name: '',
@@ -764,13 +1000,125 @@ function openDefinedModelEditor(id) {
   const modalitySetting =
     window.ModelCapabilities?.normalizeModalitySetting(model.modalitySetting, model.kind) || 'text';
   setDefinedModelEditorModality(modalitySetting);
+  definedModelEditorThinkingSupport = String(model.thinkingSupport || '').trim();
+  setDefinedModelThinkingStatus(
+    definedModelEditorThinkingSupport
+      ? thinkingSupportShortLabel(definedModelEditorThinkingSupport)
+      : '未检测（点「测试」会一并检测）',
+    definedModelEditorThinkingSupport === 'supported'
+  );
   $('defined-model-editor-delete').hidden = !id;
   setDefinedModelTestStatus('');
-  $('defined-model-editor-overlay').hidden = false;
+  setModelEditorLayer('defined', true);
+}
+
+function setDefinedModelThinkingStatus(text, ok) {
+  const el = $('defined-model-editor-thinking-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('ok', ok === true);
+  el.classList.toggle('warn', ok === false);
+}
+
+/**
+ * 「添加/编辑模型」表单里的思考档位检测：用表单里当前填的地址 / key 现测，
+ * 结果先只写进草稿（`definedModelEditorThinkingSupport`），点保存才落盘。
+ */
+async function detectDefinedModelThinking() {
+  const cfg = collectDefinedModelEditorConfig();
+  if (!cfg.name || !cfg.baseUrl) {
+    setDefinedModelThinkingStatus('请先填写模型名称和接口地址', false);
+    return;
+  }
+  if (cfg.modalitySetting === 'speech' || cfg.modalitySetting === 'tts') {
+    setDefinedModelThinkingStatus('语音转写 / 合成模型没有 chat 端点，检测不了思考档位', false);
+    return;
+  }
+  setDefinedModelThinkingStatus('检测中…（约 5–15 秒）');
+  const ownerGen = definedModelEditorGeneration;
+  try {
+    const res = await detectThinkingFor({
+      model: cfg.name,
+      baseUrl: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+      userAgent: cfg.userAgent,
+      headers: renderProbeHeaders(cfg.headers, cfg.name)
+    });
+    // 检测要几秒：期间用户可能已经关掉表单、去编辑另一个模型 —— 迟到结果不能写进别人的草稿
+    if (ownerGen !== definedModelEditorGeneration) return;
+    const support =
+      res && res.support === 'supported'
+        ? 'supported'
+        : res && res.support === 'unsupported'
+          ? 'unsupported'
+          : '';
+    definedModelEditorThinkingSupport = support;
+    setDefinedModelThinkingStatus(describeThinkingSupport(res), support === 'supported');
+  } catch (err) {
+    if (ownerGen !== definedModelEditorGeneration) return;
+    setDefinedModelThinkingStatus(
+      `检测失败：${err && err.message ? err.message : err}`,
+      false
+    );
+  }
+}
+
+/**
+ * 模型设置三页（定义模型 / 向量索引 / 供应商）共用一套「两层」结构：
+ * 列表层 `settings-list-layer` 与新增/编辑层 `settings-editor-layer`，**一次只放一层出来**。
+ * 两者同屏会让人分不清「这是列表还是正在填的表」。
+ *
+ * 返回上一层的唯一入口是标题栏那个箭头（`settings-back`，在最小化左边）：
+ * 它只在某一页的编辑层打开时出现，点它就把那一层收回去。
+ */
+const MODEL_EDITOR_LAYERS = {
+  defined: { list: 'defined-model-list-layer', editor: 'defined-model-editor-layer' },
+  embedding: { list: 'embedding-model-list-layer', editor: 'embedding-model-editor-layer' },
+  builtin: { list: 'supplier-model-list-layer', editor: 'supplier-model-editor-layer' }
+};
+
+/** 当前打开的是哪一页的编辑层（'' = 三页都停在列表层）。 */
+let modelEditorLayerPage = '';
+
+/**
+ * @param {'defined'|'embedding'|'builtin'} page
+ * @param {boolean} editing true = 显示这一页的编辑层，false = 回到它的列表层
+ */
+function setModelEditorLayer(page, editing) {
+  const target = MODEL_EDITOR_LAYERS[page];
+  if (!target) return;
+  for (const [key, ids] of Object.entries(MODEL_EDITOR_LAYERS)) {
+    const showEditor = key === page && !!editing;
+    const listEl = $(ids.list);
+    const editorEl = $(ids.editor);
+    if (listEl) listEl.hidden = showEditor;
+    if (editorEl) editorEl.hidden = !showEditor;
+  }
+  modelEditorLayerPage = editing ? page : '';
+  // 标题栏箭头由设置外壳统一管（谁开子层谁登记关闭函数），这里只说「现在开着一层」
+  setSettingsLayerCloser(modelEditorLayerPage ? closeModelEditorLayer : null);
+  // 换了层就回到这一页的顶部：表单从标题开始读，列表从「添加」开始读
+  const editorEl = $(target.editor);
+  const scroller = editorEl && (editorEl.closest('.settings-form') || editorEl.closest('.settings-page'));
+  if (scroller) scroller.scrollTop = 0;
+}
+
+/** 标题栏箭头：收回当前打开的那一层（只可能是三页之一，见 `modelEditorLayerPage`）。 */
+function closeModelEditorLayer() {
+  if (modelEditorLayerPage === 'embedding') {
+    closeEmbeddingModelEditor();
+    return;
+  }
+  if (modelEditorLayerPage === 'builtin') {
+    closeSupplierEditor();
+    return;
+  }
+  closeDefinedModelEditor();
 }
 
 function closeDefinedModelEditor() {
-  $('defined-model-editor-overlay').hidden = true;
+  definedModelEditorGeneration += 1;
+  setModelEditorLayer('defined', false);
   editingDefinedModelId = null;
 }
 
@@ -847,6 +1195,8 @@ async function testDefinedModelFromEditor() {
   }
   if (btn) btn.disabled = true;
   setDefinedModelTestStatus('测试中…');
+  let chatOk = false;
+  let passText = '';
   try {
     if (modality === 'tts') {
       const res = await gatewayCall('speech.synthesize', {
@@ -898,19 +1248,39 @@ async function testDefinedModelFromEditor() {
       );
       return;
     }
-    setDefinedModelTestStatus(content ? `测试通过：${String(content).trim().slice(0, 30)}` : '测试通过', true);
+    passText = content ? `测试通过：${String(content).trim().slice(0, 30)}` : '测试通过';
+    setDefinedModelTestStatus(passText, true);
+    chatOk = true;
   } catch (err) {
     setDefinedModelTestStatus(`测试失败：${err.message || err}`, false);
   } finally {
     if (btn) btn.disabled = false;
+  }
+  // 连通性通过就顺手把思考档位也测了：用户点一次「测试」拿到两件事
+  // （单独点那一栏的「检测」只是重测，两者都写同一个草稿字段）。
+  if (chatOk) {
+    const gen = definedModelEditorGeneration;
+    if (btn) btn.disabled = true;
+    setDefinedModelTestStatus(`${passText}；正在检测思考档位…`, true);
+    try {
+      await detectDefinedModelThinking();
+    } finally {
+      // 中途关了表单 / 换了另一个模型：状态文字不许写进别人的表单
+      if (gen === definedModelEditorGeneration) setDefinedModelTestStatus(passText, true);
+      if (btn) btn.disabled = false;
+    }
   }
 }
 
 function saveDefinedModelFromEditor() {
   const { name, baseUrl, apiKey, modalitySetting, contextTier, contextWindow, userAgent, voice } =
     collectDefinedModelEditorConfig();
-  if (!name || !baseUrl) return;
-  // 格式写错时停下并提示，而不是静默丢弃用户刚填的内容
+  // 必填校验只能自己做：这块内联表单不是 <form>（外层 `#settings-form` 已经占了那个位置），
+  // 拿不到原生 `required` 的提交拦截。写错就当场说，别静默丢掉用户刚填的内容。
+  if (!name || !baseUrl) {
+    setDefinedModelTestStatus('模型名称和接口地址必填', false);
+    return;
+  }
   const checkedHeaders = readHeadersFromEditorChecked('defined-model-editor-headers');
   if (checkedHeaders.error) {
     setDefinedModelTestStatus(checkedHeaders.error, false);
@@ -936,6 +1306,10 @@ function saveDefinedModelFromEditor() {
   // 音色只属于语音合成模型：留空 = 用服务端默认音色（各服务端的音色名互不通用，
   // 硬塞一个 OpenAI 的 alloy 会让只认自家音色名的服务端直接 400）
   if (next.kind === 'tts' && voice) next.voice = voice;
+  // 思考档位支持（检测按钮的结果；未检测就不写，读侧按「不支持」处理）
+  if (definedModelEditorThinkingSupport) {
+    next.thinkingSupport = definedModelEditorThinkingSupport;
+  }
   if (idx >= 0) models[idx] = next;
   else models.push(next);
   settings = normalizeSettings({ ...settings, customModels: models });
@@ -971,11 +1345,11 @@ function openEmbeddingModelEditor(id) {
   $('embedding-model-editor-active').checked = model.active === true;
   $('embedding-model-editor-delete').hidden = !id;
   setEmbeddingTestStatus('');
-  $('embedding-model-editor-overlay').hidden = false;
+  setModelEditorLayer('embedding', true);
 }
 
 function closeEmbeddingModelEditor() {
-  $('embedding-model-editor-overlay').hidden = true;
+  setModelEditorLayer('embedding', false);
   editingEmbeddingModelId = null;
   ['embedding-model-editor-name', 'embedding-model-editor-base-url', 'embedding-model-editor-api-key', 'embedding-model-editor-dimensions'].forEach((id) => {
     const el = $(id);
@@ -1068,7 +1442,11 @@ async function testEmbeddingModelFromEditor() {
 function saveEmbeddingModelFromEditor() {
   const active = $('embedding-model-editor-active').checked;
   const { name, baseUrl, apiKey, dimensions } = collectEmbeddingEditorConfig();
-  if (!name || !baseUrl) return;
+  // 必填校验自己做：编辑层不是 <form>（外层 `#settings-form` 占了那个位置），没有原生提交拦截
+  if (!name || !baseUrl) {
+    setEmbeddingTestStatus('模型名称和接口地址必填', false);
+    return;
+  }
   let models = [...(settings.embeddingModels || [])];
   const idx = models.findIndex((m) => m.id === editingEmbeddingModelId);
   if (active) models = models.map((m) => ({ ...m, active: false }));
@@ -1105,8 +1483,6 @@ function deleteEmbeddingModelFromEditor() {
 
 function initDefinedModelEditors() {
   $('defined-model-add').addEventListener('click', () => openDefinedModelEditor());
-  $('defined-model-editor-close').addEventListener('click', closeDefinedModelEditor);
-  $('defined-model-editor-cancel').addEventListener('click', closeDefinedModelEditor);
   $('defined-model-editor-delete').addEventListener('click', deleteDefinedModelFromEditor);
   $('defined-model-editor-test').addEventListener('click', () => {
     testDefinedModelFromEditor().catch(() => {});
@@ -1123,21 +1499,13 @@ function initDefinedModelEditors() {
       updateSettingsFromModelLists();
     });
   }
-  $('defined-model-editor-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    saveDefinedModelFromEditor();
-  });
+  $('defined-model-editor-save').addEventListener('click', () => saveDefinedModelFromEditor());
   $('embedding-model-add').addEventListener('click', () => openEmbeddingModelEditor());
-  $('embedding-model-editor-close').addEventListener('click', closeEmbeddingModelEditor);
-  $('embedding-model-editor-cancel').addEventListener('click', closeEmbeddingModelEditor);
   $('embedding-model-editor-delete').addEventListener('click', deleteEmbeddingModelFromEditor);
   $('embedding-model-editor-test').addEventListener('click', () => {
     testEmbeddingModelFromEditor().catch(() => {});
   });
-  $('embedding-model-editor-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    saveEmbeddingModelFromEditor();
-  });
+  $('embedding-model-editor-save').addEventListener('click', () => saveEmbeddingModelFromEditor());
   renderDefinedModelsList();
   renderEmbeddingModelsList();
   initSupplierEditor();

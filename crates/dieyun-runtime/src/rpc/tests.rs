@@ -30,6 +30,7 @@ async fn agent_run_tools_requires_one_result_per_delegate() {
             token_budget: 0,
             trigger_ratio: 0.0,
             run_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     let run_id = start.run_id.clone();

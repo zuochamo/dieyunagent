@@ -9,14 +9,10 @@
 
 const {
   VISION_IMAGE_MIME,
-  REJECTED_IMAGE_PLACEHOLDER,
   normalizeVisionImageMime,
   sniffVisionImageMime,
   sanitizeImageUrlForApi,
-  sanitizeChatBodyImagesForApi,
-  isLlmImageRejectedError,
-  parseRejectedImageMessageIndices,
-  dropRejectedChatImagesForApi
+  sanitizeChatBodyImagesForApi
 } = require('../../src/agent/guardrails-shared');
 const bv = require('../../src/agent/browser-vision');
 
@@ -153,91 +149,6 @@ describe('sanitizeChatBodyImagesForApi（Main 出站 body 闸门）', () => {
     const good = { messages: [{ role: 'user', content: [goodPart] }] };
     expect(sanitizeChatBodyImagesForApi(good)).toBe(false);
     expect(good.messages[0].content[0]).toBe(goodPart);
-  });
-});
-
-
-describe('上游「unsupported image」400 的识别与修复', () => {
-  const img = (url) => ({ type: 'image_url', image_url: { url } });
-  const goodImg = () => img(dataUrl('image/png', png));
-  /** 复刻真实中转文案：.messages[N].image[0] + unsupported image */
-  const providerError = (idx) => {
-    const err = new Error(
-      `HTTP 400 {"error":{"code":"invalid_request_error","message":"Error from provider (Console Go): ` +
-        `Upstream request failed: [invalid_request_error] .messages[${idx}].image[0]: You have uploaded an ` +
-        `unsupported image. Please make sure your image is valid and has one of the following formats: ` +
-        `webp, png, jpeg, and gif.","param":null,"type":"invalid_request_error"}}`
-    );
-    err.statusCode = 400;
-    return err;
-  };
-
-  it('识别「图片不合规」的 400，不误伤其它 4xx', () => {
-    expect(isLlmImageRejectedError(providerError(27))).toBe(true);
-    expect(isLlmImageRejectedError(new Error('HTTP 400 invalid api key'))).toBe(false);
-    expect(isLlmImageRejectedError(new Error('HTTP 429 unsupported image'))).toBe(false);
-    expect(isLlmImageRejectedError(new Error('HTTP 400 unsupported media type'))).toBe(true);
-    expect(isLlmImageRejectedError(null)).toBe(false);
-  });
-
-  /**
-   * 实测中转文案（上游 code 11135）：措辞里没有 unsupported/invalid image，
-   * 过去被当成「普通 400」上抛 —— 整轮对话因为一张太大的整页截图直接失败。
-   */
-  it('识别「image data rejected / replace the image」的 400', () => {
-    const err = new Error(
-      'HTTP 400 {"error":{"code":400,"gateway_hint":"image data rejected by upstream; ' +
-        'use a real/valid image, may need a new conversation","message":"upstream unavailable: ' +
-        'upstream 400: {\\"code\\":11135,\\"msg\\":\\"Please start a new conversation, replace the image, ' +
-        'and try again.\\"}","extError":{"code":"invalid_request_error"}}}'
-    );
-    err.statusCode = 400;
-    expect(isLlmImageRejectedError(err)).toBe(true);
-    // 定位不到下标 → 调用方按「整轮丢图」重发（rust-loop-runner 的 dropAll 分支）
-    expect(parseRejectedImageMessageIndices(err.message)).toEqual([]);
-  });
-
-  it('与图片无关的 400 不做自愈', () => {
-    expect(
-      isLlmImageRejectedError(new Error('HTTP 400 invalid_request_error: max_tokens too large'))
-    ).toBe(false);
-    expect(isLlmImageRejectedError(new Error('HTTP 400 content blocked by moderation'))).toBe(false);
-    expect(isLlmImageRejectedError(new Error('HTTP 402 insufficient quota'))).toBe(false);
-  });
-
-  it('解析被拒下标：方括号与点号写法都认，解析不到返回空数组', () => {
-    expect(parseRejectedImageMessageIndices(providerError(27).message)).toEqual([27]);
-    expect(parseRejectedImageMessageIndices('.messages[3].content[1]: invalid image')).toEqual([3]);
-    expect(parseRejectedImageMessageIndices('messages.5.image[0] unsupported image')).toEqual([5]);
-    expect(parseRejectedImageMessageIndices('You have uploaded an unsupported image')).toEqual([]);
-  });
-
-  it('按定位丢图：只丢指定消息，并降级为文字说明', () => {
-    const body = {
-      messages: [
-        { role: 'user', content: [{ type: 'text', text: '看图' }, goodImg()] },
-        { role: 'user', content: [goodImg()] }
-      ]
-    };
-    expect(dropRejectedChatImagesForApi(body, { messageIndices: [1] }).dropped).toBe(1);
-    expect(body.messages[0].content[1].type).toBe('image_url');
-    expect(body.messages[1].content[0]).toEqual({
-      type: 'text',
-      text: REJECTED_IMAGE_PLACEHOLDER
-    });
-  });
-
-  it('不给定位（或丢了整轮）时丢光全部图片', () => {
-    const body = {
-      messages: [
-        { role: 'user', content: [goodImg(), goodImg()] },
-        { role: 'tool', content: [{ type: 'text', text: 'ok' }, goodImg()] }
-      ]
-    };
-    expect(dropRejectedChatImagesForApi(body).dropped).toBe(3);
-    expect(JSON.stringify(body)).not.toContain('image_url');
-    expect(dropRejectedChatImagesForApi(body, { messageIndices: [] }).dropped).toBe(0);
-    expect(dropRejectedChatImagesForApi(null).dropped).toBe(0);
   });
 });
 

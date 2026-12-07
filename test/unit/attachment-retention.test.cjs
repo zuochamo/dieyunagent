@@ -6,6 +6,7 @@ const path = require('path');
 
 const {
   pruneAttachmentImages,
+  scheduleAttachmentPrune,
   resolveRetentionLimits,
   isImageName,
   isResizableName,
@@ -188,6 +189,33 @@ describe('attachment-retention', () => {
     expect(written.every((p) => p.startsWith(`${dir}/`))).toBe(true);
     expect(store.get(`${dir}/f0.png`).length).toBe(150 * KB);
     expect(store.get(`${dir}/f4.png`).length).toBe(300 * KB);
+  });
+
+  it('scheduleAttachmentPrune：后台跑同一份修剪（无 Renderer 的宿主靠它，不另写容量判定）', async () => {
+    const dir = makeDir();
+    writeFile(dir, 'a.png', 400 * KB, 1000);
+    writeFile(dir, 'b.png', 400 * KB, 2000);
+    writeFile(dir, 'c.png', 400 * KB, 3000);
+
+    // 没 await 也必须在后台真的发生：调用方（工具结果固定）不等它
+    const done = scheduleAttachmentPrune({ kind: 'local', dir }, TIGHT_LIMITS, {
+      decodeImage: halfDecoder
+    });
+    await done;
+    // 1.2MB > 1MB → 至少降采样一张
+    const after = fs.readdirSync(dir).map((n) => fs.statSync(path.join(dir, n)).size);
+    const total = after.reduce((sum, n) => sum + n, 0);
+    expect(total).toBeLessThan(400 * KB * 3);
+    // 失败静默：target 为 null 与坏目录都不许抛
+    await expect(scheduleAttachmentPrune(null, TIGHT_LIMITS)).resolves.toBeUndefined();
+    await expect(
+      scheduleAttachmentPrune({ kind: 'local', dir: path.join(dir, 'not-a-dir') }, TIGHT_LIMITS)
+    ).resolves.toBeUndefined();
+    // 同一目录紧接着再来一次：不重复扫（远端每文件一次 sftp stat），直接 resolve
+    const before = fs.readdirSync(dir).map((n) => fs.statSync(path.join(dir, n)).size);
+    await scheduleAttachmentPrune({ kind: 'local', dir }, TIGHT_LIMITS, { decodeImage: halfDecoder });
+    const after2 = fs.readdirSync(dir).map((n) => fs.statSync(path.join(dir, n)).size);
+    expect(after2).toEqual(before);
   });
 
   it('reports why it did nothing instead of throwing', async () => {

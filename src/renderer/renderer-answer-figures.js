@@ -29,6 +29,10 @@
 const ANSWER_FIGURE_MAX = 3;
 /** 收集时先截断，避免超长 trace 里反复去重 */
 const ANSWER_FIGURE_SCAN_MAX = 24;
+/** 一次交付最多固定几张（与 Main 侧 `attachment-store.js` 的 PIN_MAX_FILES 同量级） */
+const ANSWER_FIGURE_PIN_MAX = 8;
+/** 正文里的媒体引用：`![alt](src)` / `![alt](src "title")` */
+const ANSWER_MD_MEDIA_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)(\s+"[^"]*")?\s*\)/g;
 /** 带协议前缀的引用一律不渲染：外链（http/https）、内联（data:）、本地直读（file:）、协议相对（//） */
 const ANSWER_FIGURE_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 /** Windows 盘符（`C:\` / `C:/`）不是协议，先认它，否则会被当成 `c:` scheme */
@@ -605,6 +609,104 @@ function attachAnswerFigures(host, trace) {
   host.appendChild(wrap);
 }
 
+/**
+ * 本轮要**交付**的媒体路径（唯一收集口）：本轮媒体条那份结构信号 + 正文 `![]()` 引用。
+ *
+ * 为什么要收集而不是等渲染时再找：渲染是**按路径回读**的，模型在交付前把临时目录清掉
+ * （2026-12-05：`rm -rf .dieyun/tmp` 之后才写回答），历史里就只剩「文件已不在」。
+ * 所以收尾时先按这份清单把字节搬进附件库（恒定允许根，见 `attachment-store.js`），
+ * 再把引用改写成正式副本 —— 搬不动的（文件已经没了）保持原样，界面照旧如实说「文件已不在」。
+ *
+ * `local:` 前缀的引用不在收集范围内：它指**用户这台机器**上的文件，而附件库落在会话
+ * 所在那台机器上，跨机器搬字节属于另一件事（不在这里悄悄做）。
+ */
+function collectDeliverableMediaPaths(trace, content) {
+  const out = [];
+  const seen = new Set();
+  const push = (p) => {
+    const v = String(p || '').trim();
+    if (!v || out.length >= ANSWER_FIGURE_PIN_MAX) return;
+    if (ANSWER_FIGURE_LOCAL_PREFIX_RE.test(v)) return;
+    if (!isRenderableAnswerMediaPath(v)) return;
+    const key = v.replace(/\\/g, '/');
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(v);
+  };
+  const shown = answerMediaPathsForTrace(trace);
+  for (const p of shown.paths) push(p);
+  const text = String(content || '');
+  ANSWER_MD_MEDIA_RE.lastIndex = 0;
+  let m;
+  while ((m = ANSWER_MD_MEDIA_RE.exec(text))) push(m[2]);
+  return out.slice(0, ANSWER_FIGURE_PIN_MAX);
+}
+
+/**
+ * 把交付引用改写成附件库里的正式副本（纯函数）。
+ *
+ * - trace：只写工具行的 `imagePaths` —— `traceToolMediaPaths()` 优先读它，它又随 trace 落库
+ *   （`live-loop-trace` 的 CARD_TOOL_KEYS / `trace-display` 的 TOOL_DROP_FIELDS 都保留它），
+ *   于是历史 replay 也拿到正式副本；模型自己的 `toolArgs` 一个字都不动。
+ * - 正文：`![alt](旧路径)` → `![alt](正式副本)`，只换路径，alt / title 原样。
+ *
+ * @param {{ trace?: object[], content?: string }} artifacts
+ * @param {Record<string, string>} map 原路径 → 附件库副本
+ */
+function rewriteDeliverableMediaPaths(artifacts, map) {
+  const a = artifacts && typeof artifacts === 'object' ? artifacts : {};
+  const table = map && typeof map === 'object' ? map : {};
+  const pinnedOf = (p) => {
+    const v = String(p || '').trim();
+    // 只认完全相同的写法：拼不上的（斜杠方向不同 / 相对路径）宁可别动，也别换成错的文件
+    return v && table[v] ? String(table[v]) : '';
+  };
+  const trace = Array.isArray(a.trace) ? a.trace : [];
+  for (const entry of trace) {
+    const tools = entry && Array.isArray(entry.tools) ? entry.tools : [];
+    for (const tool of tools) {
+      if (!tool || typeof tool !== 'object') continue;
+      const dests = [];
+      for (const p of traceToolMediaPaths(tool)) {
+        const dest = pinnedOf(p);
+        if (dest && dests.indexOf(dest) < 0) dests.push(dest);
+      }
+      if (dests.length) tool.imagePaths = dests;
+    }
+  }
+  const content = String(a.content || '').replace(ANSWER_MD_MEDIA_RE, (whole, alt, src, title) => {
+    const dest = pinnedOf(src);
+    return dest ? `![${alt}](${dest}${title || ''})` : whole;
+  });
+  return { trace, content, map: table };
+}
+
+/**
+ * 收尾时调一次：把本轮交付媒体固定到附件库，并就地给出改写后的 trace / 正文。
+ *
+ * 失败一律**保持原样**（IPC 不通、会话作用域解不出来、文件已经被删）：固定是「更耐久」的
+ * 增益，不是交付的前提 —— 所以这里不抛、不回滚、不提示用户。
+ *
+ * @param {{ trace?: object[], content?: string, sessionId?: string }} artifacts
+ */
+async function pinDeliverableMediaInAnswer(artifacts) {
+  const a = artifacts && typeof artifacts === 'object' ? artifacts : {};
+  const unchanged = { trace: a.trace, content: a.content, map: {} };
+  const paths = collectDeliverableMediaPaths(a.trace, a.content);
+  if (!paths.length) return unchanged;
+  const api = typeof window !== 'undefined' ? window.diecloud : null;
+  if (!api || typeof api.pinDeliverableMedia !== 'function') return unchanged;
+  let res = null;
+  try {
+    res = await api.pinDeliverableMedia(paths, { sessionId: a.sessionId });
+  } catch {
+    res = null;
+  }
+  const map = res && res.map && typeof res.map === 'object' ? res.map : {};
+  if (!Object.keys(map).length) return unchanged;
+  return rewriteDeliverableMediaPaths({ trace: a.trace, content: a.content }, map);
+}
+
 /** 回收某容器下所有回答媒体 blob（正文重绘 / 清空聊天区时必须调） */
 function revokeAnswerFigureBlobs(container) {
   if (!container) return;
@@ -645,3 +747,6 @@ window.answerMediaPathsForTrace = answerMediaPathsForTrace;
 window.attachAnswerFigures = attachAnswerFigures;
 window.revokeAnswerFigureBlobs = revokeAnswerFigureBlobs;
 window.openMediaInSystemPlayer = openMediaInSystemPlayer;
+window.collectDeliverableMediaPaths = collectDeliverableMediaPaths;
+window.rewriteDeliverableMediaPaths = rewriteDeliverableMediaPaths;
+window.pinDeliverableMediaInAnswer = pinDeliverableMediaInAnswer;

@@ -100,18 +100,36 @@ describe('读路径不自己翻译命名空间', () => {
   });
 });
 
+/**
+ * 读盘策略的唯一实现在 `renderer-artifact-diff-view.js:readArtifactFileRpc`（字节与文本共用）：
+ * 这里按**真实依赖**装配（不拿桩替掉它），否则「先 fs.read_file、再兜底」的顺序就没人验了。
+ */
+function loadReadPolicy(gatewayCall) {
+  return load('renderer-artifact-diff-view.js', 'readArtifactFileRpc', {
+    gwState: { authed: true },
+    sessionArtifacts: [],
+    pathsMatch: (a, b) => String(a) === String(b),
+    artifactRpcParams: async (extra) => ({ ...extra }),
+    gatewayCall
+  }).readArtifactFileRpc;
+}
+
+function loadArtifactsFile(returnExpr, stubs = {}) {
+  return load('renderer-artifacts.js', returnExpr, {
+    sessionArtifacts: [],
+    resolveArtifactReadPath: (p) => p,
+    ...stubs
+  });
+}
+
 describe('字节读取先走 fs.read_file（命名空间权威）', () => {
   test('local: 本机路径不会被拿去问 artifact.read_file', async () => {
     const calls = [];
-    const api = load('renderer-artifacts.js', 'readArtifactFileBase64', {
-      sessionArtifacts: [],
-      resolveArtifactReadPath: (p) => p,
-      artifactRpcParams: async (extra) => ({ ...extra }),
-      gatewayCall: async (method, params) => {
-        calls.push({ method, params });
-        return { data: 'AAA', encoding: 'base64' };
-      }
+    const readArtifactFileRpc = loadReadPolicy(async (method, params) => {
+      calls.push({ method, params });
+      return { data: 'AAA', encoding: 'base64' };
     });
+    const api = loadArtifactsFile('readArtifactFileBase64', { readArtifactFileRpc });
     const r = await api.readArtifactFileBase64('local:C:\\Users\\me\\shot.png');
     assert.equal(r.data, 'AAA');
     assert.deepEqual(calls.map((c) => c.method), ['fs.read_file']);
@@ -120,18 +138,82 @@ describe('字节读取先走 fs.read_file（命名空间权威）', () => {
 
   test('fs.read_file 不存在时退回 artifact.read_file（老 Gateway 兜底）', async () => {
     const calls = [];
-    const api = load('renderer-artifacts.js', 'readArtifactFileBase64', {
-      sessionArtifacts: [],
-      resolveArtifactReadPath: (p) => p,
-      artifactRpcParams: async (extra) => ({ ...extra }),
-      gatewayCall: async (method, params) => {
-        calls.push(method);
-        if (method === 'fs.read_file') throw new Error('No handler for fs.read_file');
-        return { data: 'AAA', encoding: 'base64' };
-      }
+    const readArtifactFileRpc = loadReadPolicy(async (method) => {
+      calls.push(method);
+      if (method === 'fs.read_file') throw new Error('No handler for fs.read_file');
+      return { data: 'AAA', encoding: 'base64' };
     });
+    const api = loadArtifactsFile('readArtifactFileBase64', { readArtifactFileRpc });
     const r = await api.readArtifactFileBase64('out/shot.png');
     assert.equal(r.data, 'AAA');
     assert.deepEqual(calls, ['fs.read_file', 'artifact.read_file']);
+  });
+});
+
+/**
+ * 文本读盘（`readArtifactFileText`，变更面板「新增文件」行靠它合成 diff）必须与字节读同一口径：
+ * 先走 `fs.read_file` —— 除了命名空间，它还**是唯一会把「路径确实不存在」归一成
+ * `FILE_NOT_FOUND` 的读口**（`path-policy.isPathMissingError`）。`artifact.read_file` 的远端分支
+ * 原样抛 `ENOENT … stat '…'`，渲染层就只能去猜文案（2026-12-07 变更面板报原始英文错误）。
+ */
+describe('文本读取与「文件已不存在」判据', () => {
+  function loadDiffView(calls, gatewayCall) {
+    return load('renderer-artifact-diff-view.js', 'readArtifactFileText, isMissingArtifactReadError', {
+      gwState: { authed: true },
+      // `resolveArtifactReadPath` 是本文件自己的声明，只能通过它读的这两个全局控制行为
+      sessionArtifacts: [],
+      pathsMatch: (a, b) => String(a) === String(b),
+      artifactRpcParams: async (extra) => ({ ...extra }),
+      gatewayCall:
+        gatewayCall ||
+        (async (method) => {
+          calls.push(method);
+          return { data: 'line1\nline2' };
+        })
+    });
+  }
+
+  test('文本也先走 fs.read_file（命名空间 + 缺失归一都在那一层）', async () => {
+    const calls = [];
+    const api = loadDiffView(calls);
+    const text = await api.readArtifactFileText('/srv/app/.dieyun/tmp/patch_split.py');
+    assert.equal(text, 'line1\nline2');
+    assert.deepEqual(calls, ['fs.read_file']);
+  });
+
+  test('fs.read_file 不存在时退回 artifact.read_file，其它失败原样抛出', async () => {
+    const calls = [];
+    const oldGateway = loadDiffView(calls, async (method) => {
+      calls.push(method);
+      if (method === 'fs.read_file') throw new Error('No handler registered');
+      return { data: 'ok' };
+    });
+    assert.equal(await oldGateway.readArtifactFileText('a.txt'), 'ok');
+    assert.deepEqual(calls, ['fs.read_file', 'artifact.read_file']);
+
+    const enoent = Object.assign(new Error("ENOENT: no such file or directory, stat '/a/b'"), {
+      code: 'ENOENT'
+    });
+    const failing = loadDiffView([], async () => {
+      throw enoent;
+    });
+    await assert.rejects(
+      () => failing.readArtifactFileText('/a/b'),
+      (err) => err.code === 'ENOENT',
+      '读失败要带着 code 抛给调用方判断，不许在这里静默变成空字符串'
+    );
+  });
+
+  test('「文件已不存在」（FILE_NOT_FOUND / 老方言文案）与「读不出来」分开', () => {
+    const api = loadDiffView([]);
+    assert.equal(api.isMissingArtifactReadError({ code: 'FILE_NOT_FOUND', message: '文件已不在' }), true);
+    assert.equal(
+      api.isMissingArtifactReadError(new Error("ENOENT: no such file or directory, stat '/a/b'")),
+      true
+    );
+    assert.equal(api.isMissingArtifactReadError({ code: 'NO_SUCH_FILE' }), false, '方言清单不在渲染层再抄一份');
+    assert.equal(api.isMissingArtifactReadError({ code: 'PATH_NOT_ALLOWED', message: '路径不在白名单内' }), false);
+    assert.equal(api.isMissingArtifactReadError({ code: 'FS_READ_DISABLED', message: '文件读取未授权' }), false);
+    assert.equal(api.isMissingArtifactReadError(null), false);
   });
 });

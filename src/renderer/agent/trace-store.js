@@ -592,7 +592,10 @@ async function persistNetworkPausedTurn({ sessionId, runId, partial, userMessage
   const trace = partial?.trace || [];
   if (!gwState.authed || !sessionId || !trace.length) return;
   const effectiveRunId = runId || partial?.runId || createTraceRunId();
-  const replyText = partial?.content || '连接中断，已保存当前进度。';
+  // 只留真实产出：这句会进 run 状态快照（工作记忆摘要），没吐字时不该替模型说一句
+  // 「连接中断，已保存当前进度。」—— 空字符串由 `buildAgentStateSnapshot` 回落到
+  // tracePhases，恢复提示只由思考区「继续」那一行给（见 `pauseAgentForNetworkDisconnect`）。
+  const replyText = partial?.content || '';
   const normalizedTrace = normalizeStoppedTrace(trace);
   const state = buildAgentStateSnapshot({
     reply: replyText,

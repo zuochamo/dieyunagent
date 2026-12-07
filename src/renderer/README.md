@@ -44,7 +44,7 @@
 | `renderer-thinking-trace-dom.js` | 思考区 DOM / 轮次块（折叠思考，旁白+工具在折叠外） | 思考过程 |
 | `renderer-thinking-trace.js` | 流式 patch / 合成回退 | 思考区更新 |
 | `renderer-answer-md.js` | 回答区 Markdown 渲染（无依赖）：顶层围栏扫描 / GFM 表格 / 标题 / 列表 / 行内语法 / 媒体占位（图 / 音频 / 视频）/ 链接点击走 `host.open_url`。单一来源，`renderer-mermaid.js` 复用它挑 mermaid 块 | 正式回复排版 |
-| `renderer-answer-figures.js` | 正式回答里的媒体：正文 `![]()` 占位绑定 + 本轮媒体条（`tool.imagePaths` / 落盘的 path / base64 读图三个结构信号）。**图片**读盘转 blob，点图走通用灯箱全屏看（`openImageLightbox`）；**音频 / 视频**不读字节，`<video>/<audio>` 直接挂可 seek 的 `dieyun-media://` URL（Main 按 Range 分块取，见 `src/main/media-protocol.js`），播不了降级「用系统播放器打开」。读取与释放复用产物面板（`loadArtifactImageObjectUrl` / `openArtifactTab`） | 回答里的截图 / 音视频 |
+| `renderer-answer-figures.js` | 正式回答里的媒体：正文 `![]()` 占位绑定 + 本轮媒体条（`tool.imagePaths` / 落盘的 path / base64 读图三个结构信号）。**图片**读盘转 blob，点图走通用灯箱全屏看（`openImageLightbox`）；**音频 / 视频**不读字节，`<video>/<audio>` 直接挂可 seek 的 `dieyun-media://` URL（Main 按 Range 分块取，见 `src/main/media-protocol.js`），播不了降级「用系统播放器打开」。读取与释放复用产物面板（`loadArtifactImageObjectUrl` / `openArtifactTab`）。**交付媒体固定**：收尾时 `pinDeliverableMediaInAnswer` 把要展示的图收进附件库，并把 trace / 正文引用改写成副本路径（`rewriteDeliverableMediaPaths`），模型清临时目录也不再让历史悬空 | 回答里的截图 / 音视频 |
 | `renderer-subagent-panel.js` | 右侧面板「轨迹」页（页头两个子标签：**子代理** = 本次运行的子 Agent 全文思考，复用思考区卡片渲染原语；**轨迹图** = 45° 电路板，数据整形在 `src/agent/trace-graph.js`） | 子代理详情 / 轨迹图 |
 | `renderer-trace-graph.js` | 轨迹图渲染（SVG，顺时针 45°）：主线是**一根斜线**（`currentColor`，跟随主题黑白），每轮一个**圆节点**（时长=节点间距，失败在节点上打 ✕）；子 Agent 从总线左右**交替**引出一条直角支线（带过孔点），只有子 Agent 支路带色相；hover 出轮次/工具数/耗时，点子 Agent 节点切回「子代理」；无时间戳时按顺序等距、不画刻度（不谎报时长）。**不加粗块、不加框**——那看起来像管道 | 轨迹图 |
 | `renderer-artifacts-session.js` | 会话产物桶 / UI batch | 产物会话态 |
@@ -112,6 +112,7 @@
 | `renderer-agents-md.js` | 项目 AGENTS.md 维护 |
 | `renderer-dieyun-md.js` | dieyun.md 编辑 |
 | `renderer-channels.js` | 设置 →「频道」：企业微信智能机器人凭据 / 长连接状态 / 工作空间绑定（配置与运行时在 `src/channels/`，这里只读 `channels:*` IPC） |
+| `renderer-sessions-settings.js` | 设置 → 基础 →「会话」：已归档对话的找回列表（筛选 / 恢复 / 打开 / 删除；删除复用 `renderer-chat-history.js#purgeSessionRecords`，侧栏不再为归档单独长一层） |
 | `renderer-shared-memory.js` | 设置 → 扩展 →「共享记忆」：PostgreSQL 连接（测试连接 / 保存即重连）、探活原因、召回条数与阈值展示（数据层在 `src/memory-shared/`） |
 
 ## 基础设施

@@ -1,4 +1,4 @@
-/* global window, document, $, uiText, setDialogMaximized, resetDialogMaximize, closeAllMenus, closeSettingsModal, closeSettingsSkillsPage, closeExecuteModal, loadCompactionStats, refreshUpdateState */
+/* global window, document, $, uiText, closeAllMenus, closeSettingsModal, closeSettingsSkillsPage, closeExecuteModal, loadCompactionStats, refreshUpdateState */
 'use strict';
 
 const helpApi = window.diecloud || {};
@@ -201,7 +201,11 @@ function escapeHelpHtml(str) {
 async function loadHelpAbout() {
   const verEl = $('help-about-version');
   if (!verEl) return;
-  let ver = $('meta-version')?.textContent || '';
+  let ver = ($('meta-version')?.textContent || '').trim();
+  // `-` 是 index.html 里的占位符，不是版本号。headless（浏览器版）没有桌面那份
+  // 「启动即推 version」的状态事件，占位符会一直留着 —— 把它当版本会让下面的
+  // getVersion() 兜底永远不执行，界面上就只剩「版本 -」。
+  if (ver === '-' || ver === '—') ver = '';
   if (!ver && helpApi.getVersion) {
     try {
       ver = `v${await helpApi.getVersion()}`;
@@ -260,14 +264,12 @@ function openHelpModal(tab = 'usage') {
   closeSettingsSkillsPage();
   closeExecuteModal();
   overlay.hidden = false;
-  setDialogMaximized('help-overlay', 'help-max');
   switchHelpTab(tab);
 }
 
 function closeHelpModal() {
   const overlay = $('help-overlay');
   if (overlay) overlay.hidden = true;
-  resetDialogMaximize('help-overlay', 'help-max');
 }
 
 function isHelpModalOpen() {

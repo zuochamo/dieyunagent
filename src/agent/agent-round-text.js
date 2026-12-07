@@ -81,18 +81,12 @@ const SYNTHESIS_START = '正在生成最终答复…';
 const SYNTHESIS_DONE = '已完成';
 const SYNTHESIS_FAILED = '汇总未完成，见下方答复';
 /**
- * planner 前置判定（「这一轮要不要拆成多路并行」）在思考区的那一张卡的 phase 名。
- *
- * 唯一来源：planner 侧（`rust-planner-runner.js`，判定为「拆」时写）与 Renderer 侧
- * （`renderer-agent-send.js`，判定为「不拆」时补同一张卡）都用它 —— 两边各写一份中文
- * 就会变成「同一件事在思考区有两个名字」。
- */
-const PLANNER_ROUTE_PHASE = '调度 · 侧模型判定';
-/**
  * 「模型执行途中自己要求改道」（`fan_out`）在思考区的那一张卡的 phase 名。
  *
- * 与 `PLANNER_ROUTE_PHASE` 分开是有意的：一个是「开跑前判定器说不拆/拆」，
- * 一个是「跑到一半模型自己说该拆」—— 两者的责任方不同，混成一个名字就查不出是谁拍的板。
+ * planner 只有这一个入口：模型在普通循环里判出「剩下 >=2 个独立交付物」才调 `fan_out`，
+ * Renderer 读到这次调用后用同一份请求起 planner。以前还有一张「开跑前侧模型判定」的卡
+ * （`PLANNER_ROUTE_PHASE`），那道前置判定已整体删除（实测每轮多一次 5–7s 的 LLM 往返、
+ * 且多数轮次拿不到可用 JSON），所以现在只留这一张。
  */
 const PLANNER_HANDOFF_PHASE = '调度 · 中途改道';
 /**
@@ -269,7 +263,6 @@ const api = {
   SYNTHESIS_START,
   SYNTHESIS_DONE,
   SYNTHESIS_FAILED,
-  PLANNER_ROUTE_PHASE,
   PLANNER_HANDOFF_PHASE,
   FAN_OUT_TOOL_NAME,
   findFanOutRequest,

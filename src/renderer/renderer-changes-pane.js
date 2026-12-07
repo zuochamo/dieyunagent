@@ -1,4 +1,4 @@
-/* global mergeArtifactRows, getSidePanelTab, escapeHtml, document, window, flatFileIconSvg, pathsMatch, resolveArtifactDiffFromTrace, readArtifactFileText, renderChangesPaneDiffPreview, toolDiffHasBody, gwState, upsertArtifactFileDiffBadge, formatArtifactDiffHtml, getLastRoundFileChanges, currentSessionId, isPlausibleArtifactPath, pickDiffDisplayText, applyWorkspaceArtifactPath */
+/* global mergeArtifactRows, getSidePanelTab, escapeHtml, document, window, flatFileIconSvg, pathsMatch, resolveArtifactDiffFromTrace, readArtifactFileText, isMissingArtifactReadError, isAgentMetadataArtifactPath, renderChangesPaneDiffPreview, toolDiffHasBody, gwState, upsertArtifactFileDiffBadge, formatArtifactDiffHtml, getLastRoundFileChanges, currentSessionId, isPlausibleArtifactPath, pickDiffDisplayText, applyWorkspaceArtifactPath */
 'use strict';
 
 const dcApi = window.diecloud || {};
@@ -908,6 +908,44 @@ function isChangesDiffPreviewMounted(filePath) {
   return pathsMatchArtifact(previewPath, filePath);
 }
 
+/**
+ * 「这条变更记录对应的文件已经不在了」的终态展示（2026-12-07 报障）。
+ *
+ * 变更列表是**历史轨迹**：行来自本轮 trace「写过哪些文件」，文件被删掉后条目仍然留着。
+ * 新增文件的行没有 git 基线 patch，渲染时要把当前内容读回来合成左右对比 —— 读不到时以前
+ * 直接把 `ENOENT: no such file or directory, stat '…'` 打到面板上，看着像 diff 渲染坏了。
+ * 这里给人话并把列表行标灰；文件若之后又出现，重绘（基于最新轨迹）会自动复位。
+ */
+function showDeletedChangeNotice(view, previewPath) {
+  if (view) {
+    view.innerHTML =
+      '<div class="artifacts-empty">文件已删除，无法预览' +
+      (previewPath ? '：' + escapeHtml(previewPath) : '') +
+      '</div>';
+  }
+  const list = document.getElementById('changes-file-list');
+  const row = findChangesListRow(list, previewPath);
+  if (!row) return;
+  row.classList.add('is-missing');
+  row.title = String(previewPath || '') + '（文件已删除）';
+}
+
+/**
+ * 变更列表只列**工作区内容**：`.dieyun/` 是本应用的自有目录（索引 / worktree / 工具临时
+ * 文件 / 落盘的大输出），产物扫描与目录浏览都已跳过它。变更行来自 trace 轨迹、没有这层过滤，
+ * 所以「临时脚本用完即删」的 `.dieyun/tmp/x.py` 会一直挂在这里（点开还只能报文件已删）。
+ * 过滤只作用于**列表**：思考轨迹仍如实记录那次写入（那是事实，不该抹掉）。
+ */
+function isChangesRowPathEligible(filePath) {
+  if (
+    typeof isAgentMetadataArtifactPath === 'function' &&
+    isAgentMetadataArtifactPath(filePath)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 async function showSessionChangePreview(view, art, opts) {
   if (!view || !art?.path) {
     setChangesPreviewPath('');
@@ -971,6 +1009,11 @@ async function showSessionChangePreview(view, art, opts) {
       const retryDiff = mergeSessionArtifactDiff(art);
       if (retryDiff && toolDiffHasBody(retryDiff) && typeof renderChangesPaneDiffPreview === 'function') {
         await renderChangesPaneDiffPreview(view, { ...art, diff: retryDiff }, opts);
+        return;
+      }
+      // 文件已不在（新增文件的行只能靠当前内容合成 diff）：终态，说人话；其它失败照旧报出来
+      if (typeof isMissingArtifactReadError === 'function' && isMissingArtifactReadError(e)) {
+        showDeletedChangeNotice(view, previewPath);
         return;
       }
       view.innerHTML =
@@ -1067,6 +1110,7 @@ function syncChangesListRoundRows() {
   const targets = new Map();
   for (const ch of roundChanges) {
     if (!ch || !ch.path) continue;
+    if (!isChangesRowPathEligible(ch.path)) continue;
     if (ch.added == null && ch.removed == null && !ch.pending) continue;
     targets.set(workspaceArtifactPath(ch.path), {
       path: ch.path,
@@ -1096,6 +1140,7 @@ function getSessionChangeRows() {
   return typeof mergeArtifactRows === 'function'
     ? mergeArtifactRows().filter(function (a) {
         if (!a || !a.path) return false;
+        if (!isChangesRowPathEligible(a.path)) return false;
         if (typeof isPlausibleArtifactPath === 'function' && !isPlausibleArtifactPath(a.path)) {
           return false;
         }

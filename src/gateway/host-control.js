@@ -6,6 +6,10 @@ const path = require('path');
 const os = require('os');
 
 const { attachExecSettlement } = require('../exec-settlement');
+// 控制台输出解码唯一实现：UTF-8 优先、GBK（控制台码页）回落。
+// 不能在这里 `chunk.toString()`：简中 Windows 上子进程按 936 写管道，裸 UTF-8 解码
+// 会把所有中文变成 `�`（2026-12-05 自用 Bug 报告 BUG-1），而且 `chcp 65001` 治不了。
+const { createOutputStreamDecoder, decodeConsoleBytes } = require('../console-output-decoder');
 const { EXEC_OUTPUT_MAX_CHARS, clampExecTimeoutMs } = require('../exec-limits');
 const { isForeignPosixPath } = require('../workspace/target');
 
@@ -225,26 +229,8 @@ function readFileTailSafe(file, tailBytes) {
     try {
       const buf = Buffer.alloc(size - start);
       fs.readSync(fd, buf, 0, buf.length, start);
-      return { text: buf.toString('utf8'), bytes: size };
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return { text: '', bytes: 0 };
-  }
-}
-
-function readFileFromSafe(file, offset, maxBytes) {
-  try {
-    const stat = fs.statSync(file);
-    const size = stat.size;
-    if (!size || offset >= size) return { text: '', bytes: size };
-    const len = Math.min(maxBytes, size - offset);
-    const fd = fs.openSync(file, 'r');
-    try {
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, offset);
-      return { text: buf.toString('utf8'), bytes: size };
+      // detached 的日志同样是子进程按控制台码页写的（见 console-output-decoder）
+      return { text: decodeConsoleBytes(buf), bytes: size };
     } finally {
       fs.closeSync(fd);
     }
@@ -695,8 +681,12 @@ function runShell(command, opts = {}) {
      * 超过 maxBuffer 保留尾部（长任务的报错/进度都在尾部），并记录丢弃量。
      */
     const outputState = { stdout: '', stderr: '', total: 0, dropped: 0 };
+    // 每条管道一个解码器（UTF-8 优先、GBK 回落、跨块续接半截字符）：
+    // `chunk.toString()` 是这轮 BUG-1 的原始形态，别退回去。
+    const decoders = { stdout: createOutputStreamDecoder(), stderr: createOutputStreamDecoder() };
     const appendOutput = (key, chunk) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString();
+      const text = typeof chunk === 'string' ? chunk : decoders[key](chunk);
+      if (!text) return;
       outputState.total += text.length;
       let next = outputState[key] + text;
       if (next.length > maxBuffer) {

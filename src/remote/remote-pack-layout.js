@@ -37,6 +37,9 @@ const REMOTE_GATEWAY_SOURCE_PATHS = [
   'src/exec-settlement.js',
   // exec 的超时上限 / 输出上限唯一来源：本机 runShell 与远端 exec 共用同一份契约
   'src/exec-limits.js',
+  // 控制台输出解码（UTF-8 优先 / GBK 回落）：host-control 的 require，漏打包 →
+  // 远端 daemon 加载期 `Cannot find module '../console-output-decoder'`
+  'src/console-output-decoder.js',
   'src/gateway/host-control.js',
   'src/gateway/fs-read-limits.js',
   // artifact.list_files 的目录遍历与排除表（远程 Agent 与本地/SFTP 网关共用同一份）

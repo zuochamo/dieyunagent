@@ -515,7 +515,7 @@ function validateToolArgs(name, args, opts) {
           error: 'host_exec 缺少 command',
           errorCode: 'MISSING_ARG',
           retryable: false,
-          suggestedFix: '提供 command 字符串；Windows 下避免 python -c 双引号内分号'
+          suggestedFix: '提供 command 字符串（Windows 下 cmd 的分号不是分隔符，python -c "a; b" 可以直接写）'
         };
       }
       const policy = validateShellCommand(cmd);

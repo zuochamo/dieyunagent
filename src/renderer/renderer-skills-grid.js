@@ -1,4 +1,4 @@
-/* global window, document, $, escapeHtml, gwState, gatewayCall, openSettingsShell, switchSettingsPage, refreshAutomationList, showMcpListView, showAgentToast, getEffectiveInputBudget, CTX_LIMITS */
+/* global window, document, $, escapeHtml, gwState, gatewayCall, openSettingsShell, switchSettingsPage, closeSettingsLayer, refreshAutomationList, showMcpListView, showAgentToast, getEffectiveInputBudget, CTX_LIMITS */
 'use strict';
 
 var skillsApi = window.diecloud || {};
@@ -260,6 +260,8 @@ function openSettingsSkillsPage(skillsTab = 'list') {
 
 function switchSkillsTab(tab) {
   const skillsTab = tab || 'list';
+  // 换标签就退出子层（定时任务新增/编辑）：标题栏的返回箭头只在那一层可见时才有意义
+  if (typeof closeSettingsLayer === 'function') closeSettingsLayer();
   switchSettingsPage(
     'skills',
     SKILLS_TAB_TITLES[skillsTab] || skillsTab,

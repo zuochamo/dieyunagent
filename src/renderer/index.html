@@ -246,6 +246,20 @@
                         <div class="composer-model-list" id="composer-custom-list"></div>
                       </div>
                     </div>
+                    <div class="composer-think-wrap" id="composer-think-wrap" hidden>
+                      <button
+                        type="button"
+                        class="composer-think-trigger"
+                        id="composer-think-trigger"
+                        title="Thinking level (reasoning_effort): Default sends nothing — the model decides"
+                        aria-haspopup="listbox"
+                        aria-expanded="false"
+                        aria-controls="composer-think-menu"
+                      >
+                        <span class="composer-think-trigger-label" id="composer-think-trigger-label">Default</span>
+                      </button>
+                      <div class="composer-think-menu" id="composer-think-menu" role="listbox" hidden></div>
+                    </div>
                     <span class="composer-meta" id="composer-workspace" title="">未设置工作空间</span>
                     <button
                       type="submit"
@@ -596,6 +610,7 @@
                       <div class="context-stats-row"><span>强制压缩</span><span id="ctx-compaction-forced">—</span></div>
                       <div class="context-stats-row"><span>压缩成功率</span><span id="ctx-compaction-success">—</span></div>
                       <div class="context-stats-row"><span>压缩失败</span><span id="ctx-compaction-failed">—</span></div>
+                      <div class="context-stats-row"><span>触发但没可折的内容</span><span id="ctx-compaction-noop">—</span></div>
                       <div class="context-stats-row"><span>平均节省 Token</span><span id="ctx-compaction-saved">—</span></div>
                       <div class="context-stats-row"><span>平均耗时</span><span id="ctx-compaction-elapsed">—</span></div>
                       <div class="help-harness-by-tool" id="ctx-compaction-reasons">
@@ -1043,137 +1058,6 @@
       </div>
     </div>
 
-    <div class="automation-editor-overlay settings-overlay" id="automation-editor-overlay" hidden>
-      <div class="automation-editor-dialog settings-dialog automation-editor-dialog-layout" role="dialog" aria-modal="true" aria-labelledby="automation-editor-title">
-        <header class="automation-editor-head settings-main-head">
-          <h2 class="automation-editor-title settings-page-title" id="automation-editor-title">添加定时任务</h2>
-          <div class="dialog-window-controls" aria-label="窗口控制">
-            <button type="button" class="titlebar-btn" id="automation-editor-min" data-win-control="min" title="最小化" aria-label="最小化"></button>
-            <button type="button" class="titlebar-btn" id="automation-editor-max" data-win-control="max" title="最大化" aria-label="最大化"></button>
-            <button type="button" class="titlebar-btn titlebar-btn-close" id="automation-editor-close" data-win-control="close" title="关闭" aria-label="关闭"></button>
-          </div>
-        </header>
-        <form class="automation-editor-form settings-page" id="automation-editor-form">
-          <input type="hidden" id="automation-edit-id" value="" />
-          <label class="field">
-            <span class="field-label">名称</span>
-            <input type="text" id="automation-name" placeholder="例如：每日 AI 新闻推送" required />
-          </label>
-          <label class="field">
-            <span class="field-label">RRULE（高级，默认由下方设置生成）</span>
-            <input type="text" id="plan-rrule" placeholder="FREQ=DAILY;BYHOUR=9;BYMINUTE=0" spellcheck="false" />
-            <span class="field-hint">iCalendar 规则；改下方设置会同步到这里，手动改写则以这里为准。</span>
-          </label>
-          <div class="field" id="automation-skill-wrap">
-            <span class="field-label">关联技能（可选，智能体任务）</span>
-            <div class="select-menu" id="automation-skill"></div>
-            <span class="field-hint">执行时将 SKILL.md 注入模型上下文；在「技能列表」中启用后在此选择。</span>
-          </div>
-          <div class="field" id="automation-model-wrap">
-            <span class="field-label">模型（可选）</span>
-            <div class="select-menu" id="automation-model"></div>
-            <span class="field-hint">定时执行没有会话上下文，计划需自己记住模型；留空则用第一个可用供应商模型。</span>
-          </div>
-          <div class="field" id="automation-workspace-wrap">
-            <span class="field-label">工作空间（可选）</span>
-            <div class="select-menu" id="automation-workspace"></div>
-            <span class="field-hint">留空 = 用执行时当前打开的工作空间；也可选历史对话用过的工作空间，或「手动选择本地目录…」。远端（SSH）工作空间需在执行期间保持连接。</span>
-          </div>
-          <label class="field" id="automation-prompt-wrap">
-            <span class="field-label">提示词</span>
-            <textarea id="automation-prompt" rows="4" placeholder="描述要执行的任务…"></textarea>
-          </label>
-          <div class="field">
-            <span class="field-label">执行频率</span>
-            <div class="automation-schedule-tabs skills-category-tabs" role="tablist">
-              <button type="button" class="automation-schedule-tab skills-category-tab active" data-schedule="periodic">周期</button>
-              <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="interval">按间隔</button>
-              <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="once">单次</button>
-              <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="idle">空闲时</button>
-              <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="goal">目标</button>
-            </div>
-            <div class="automation-schedule-panel active" data-schedule-panel="periodic">
-              <div class="field field-inline">
-                <div class="select-menu" id="automation-periodic-unit"></div>
-                <div class="select-menu" id="automation-week-day" hidden></div>
-                <input type="time" id="automation-daily-time" value="09:00" />
-              </div>
-            </div>
-            <div class="automation-schedule-panel" data-schedule-panel="interval">
-              <div class="field field-inline">
-                <span>每</span>
-                <input type="number" id="automation-interval-value" min="1" max="1440" value="60" aria-label="间隔数量" />
-                <div class="select-menu" id="automation-interval-unit"></div>
-              </div>
-            </div>
-            <div class="automation-schedule-panel" data-schedule-panel="once">
-              <label class="field">
-                <span class="field-label">执行时间</span>
-                <input type="datetime-local" id="automation-run-at" />
-                <span class="field-hint">到点执行一次，跑完自动停用；重新启用 = 重新排队。</span>
-              </label>
-            </div>
-            <div class="automation-schedule-panel" data-schedule-panel="idle">
-              <p class="settings-page-desc">无活跃 Agent 运行且静默一段时间后自动执行一次；跑完自动停用，重新启用即重新排队。</p>
-            </div>
-            <div class="automation-schedule-panel" data-schedule-panel="goal">
-              <label class="field">
-                <span class="field-label">目标（什么状态算达成）</span>
-                <textarea id="automation-goal-objective" rows="2" placeholder="例如：工作区里 greet.py 的 python check_greet.py 退出码为 0，全部用例通过"></textarea>
-                <span class="field-hint">每轮交接班的第一行就是它：模型据此判断这一步该做什么。检查命令只是「做没做完」的机器判据，替代不了这句话。</span>
-              </label>
-              <label class="field">
-                <span class="field-label">验收检查（每行一条命令）</span>
-                <textarea id="automation-goal-verify" rows="3" placeholder="例如：npm test&#10;留空 = 未验证模式：照样能跑，但完成申请不会被代码核对，事实块会标注「未验证」"></textarea>
-                <span class="field-hint">由模型在轮内决定什么时候跑、跑哪条（goal_check），退出码 0 = 通过；检查通过的事实是完成申请的唯一依据。留空则不核对。</span>
-              </label>
-              <div class="field-row">
-                <label class="field">
-                  <span class="field-label">最多轮次（留空用默认）</span>
-                  <input type="number" id="automation-goal-attempts" min="1" max="48" placeholder="36" />
-                </label>
-                <label class="field">
-                  <span class="field-label">时长预算·分钟（留空用默认）</span>
-                  <input type="number" id="automation-goal-wall-min" min="30" max="2880" step="30" placeholder="1440" />
-                </label>
-              </div>
-              <label class="field">
-                <span class="field-label">命令工作目录（可选）</span>
-                <input type="text" id="automation-goal-cwd" placeholder="留空则用计划运行的工作区" />
-              </label>
-              <p class="settings-page-desc">每轮把检查事实写回计划（退出码、输出尾巴、本轮改了几次文件），模型据此决定下一轮做什么；没做完就自动接下一轮，直到申请完成、报阻塞、或轮次/时长预算用完。需要应用保持运行。</p>
-            </div>
-            <!-- 次数属于「多久跑一次」的一部分：紧跟频率控件，且只在有周期语义的页签显示 -->
-            <div class="field field-inline automation-schedule-extras" id="automation-run-count-wrap" hidden>
-              <span>总共执行</span>
-              <input type="number" id="automation-run-count" min="1" max="9999" placeholder="不限" aria-label="总共执行次数" />
-              <span>次</span>
-            </div>
-          </div>
-          <!-- 生效范围：单次/空闲/目标没有「重复范围」概念，整行随页签隐藏 -->
-          <div class="field-row automation-schedule-extras" id="automation-date-range" hidden>
-            <label class="field">
-              <span class="field-label">生效开始（可选）</span>
-              <input type="date" id="automation-date-start" />
-            </label>
-            <label class="field">
-              <span class="field-label">生效结束（可选）</span>
-              <input type="date" id="automation-date-end" />
-            </label>
-          </div>
-          <span class="field-hint automation-schedule-extras" id="automation-limit-hint" hidden>「总共执行次数」与「生效结束」二选一：填了次数就按次数截断，跑满后自动停用。</span>
-          <label class="check-row">
-            <input type="checkbox" id="automation-enabled" checked />
-            <span>启用任务</span>
-          </label>
-          <div class="form-actions automation-editor-actions">
-            <button type="button" class="ghost-btn" id="automation-editor-cancel">取消</button>
-            <button type="submit" class="primary-btn">保存</button>
-          </div>
-        </form>
-      </div>
-    </div>
-
     <div class="execute-overlay" id="execute-overlay" hidden>
       <div class="execute-dialog" role="dialog" aria-modal="true" aria-labelledby="execute-main-title">
         <aside class="execute-nav" aria-label="执行导航">
@@ -1423,6 +1307,7 @@
           <button type="button" class="settings-nav-item" data-settings-tab="perms" data-i18n="settings_perms">权限</button>
           <button type="button" class="settings-nav-item" data-settings-tab="sandbox" data-i18n="settings_sandbox">沙箱</button>
           <button type="button" class="settings-nav-item" data-settings-tab="agent-knowledge" data-i18n="settings_agent_knowledge">知识</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="sessions" data-i18n="settings_sessions">会话</button>
           <button type="button" class="settings-nav-item" data-settings-tab="channels" data-i18n="settings_channels">频道</button>
           <button type="button" class="settings-nav-item" data-settings-tab="shortcuts" data-i18n="settings_shortcuts">快捷键</button>
           <div class="settings-nav-group-label" data-i18n="settings_extensions">扩展</div>
@@ -1441,6 +1326,7 @@
           <header class="settings-main-head">
             <h2 class="settings-main-title" id="settings-main-title">定义模型</h2>
             <div class="dialog-window-controls" aria-label="窗口控制">
+              <button type="button" class="titlebar-btn" id="settings-back" data-win-control="back" title="返回列表" aria-label="返回列表" data-i18n-title="back_to_list" data-i18n-aria="back_to_list" hidden></button>
               <button type="button" class="titlebar-btn" id="settings-min" data-win-control="min" title="最小化" aria-label="最小化" data-i18n-title="minimize" data-i18n-aria="minimize"></button>
               <button type="button" class="titlebar-btn" id="settings-max" data-win-control="max" title="最大化" aria-label="最大化" data-i18n-title="maximize" data-i18n-aria="maximize"></button>
               <button type="button" class="titlebar-btn titlebar-btn-close" id="settings-close" data-win-control="close" title="关闭" aria-label="关闭" data-i18n-title="close" data-i18n-aria="close"></button>
@@ -1450,51 +1336,200 @@
             <div class="settings-page active" data-settings="settings">
               <form class="settings-form" id="settings-form">
                 <div class="settings-model-panel active" data-model-tab="defined">
-                  <div class="defined-model-toolbar">
-                    <button type="button" class="ghost-btn" id="defined-model-add">添加</button>
-                  </div>
-                  <div class="defined-model-list">
-                    <div class="defined-model-list-head" aria-hidden="true">
-                      <span>模型名称</span>
-                      <span>接口地址</span>
-                      <span>API Key</span>
-                      <span>类型</span>
-                      <span>Context 档位</span>
-                      <span>操作</span>
+                  <div class="settings-list-layer" id="defined-model-list-layer">
+                    <div class="defined-model-toolbar">
+                      <button type="button" class="ghost-btn" id="defined-model-add">添加</button>
                     </div>
-                    <div id="defined-model-list"></div>
+                    <div class="defined-model-list">
+                      <div class="defined-model-list-head" aria-hidden="true">
+                        <span>模型名称</span>
+                        <span>接口地址</span>
+                        <span>API Key</span>
+                        <span>类型</span>
+                        <span>Context 档位</span>
+                        <span>操作</span>
+                      </div>
+                      <div id="defined-model-list"></div>
+                    </div>
                   </div>
+                  <!-- 三页（定义模型 / 向量索引 / 供应商）与「定时」都是同一种两层结构：
+                       列表层 settings-list-layer 与编辑层 settings-editor-layer，一次只显示一层
+                       （setModelEditorLayer / setAutomationEditorLayer）。返回上层用标题栏的箭头
+                       （#settings-back）。编辑层落在 `#settings-form` 里，所以自己不能再是
+                       一个 form 元素（HTML 不允许表单嵌套），「保存」走点按 + 显式必填校验。 -->
+                  <section class="settings-editor-layer" id="defined-model-editor-layer" hidden>
+                    <div class="defined-model-editor" id="defined-model-editor">
+                      <h3 class="settings-subsection-title" id="defined-model-editor-title">添加模型</h3>
+                      <div class="defined-model-editor-body">
+                        <label class="field">
+                          <span class="field-label">模型名称</span>
+                          <input type="text" id="defined-model-editor-name" placeholder="例如：my-chat-model" autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">接口地址</span>
+                          <input type="text" id="defined-model-editor-base-url" placeholder="http://127.0.0.1:30001/v1" autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">API Key</span>
+                          <input type="password" id="defined-model-editor-api-key" placeholder="sk-..." autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">User-Agent（可选）</span>
+                          <input type="text" id="defined-model-editor-user-agent" placeholder="例如：my-agent/1.0" autocomplete="off" />
+                        </label>
+                        <div class="field">
+                          <span class="field-label">自定义请求头（可选）</span>
+                          <textarea id="defined-model-editor-headers" rows="3" placeholder="每行一个，例如：&#10;x-opencode-session: {{sessionId}}&#10;HTTP-Referer: https://example.com" autocomplete="off"></textarea>
+                        </div>
+                        <div class="field">
+                          <span class="field-label">Context 档位</span>
+                          <div class="select-menu context-tier-select" id="defined-model-editor-context-tier"></div>
+                        </div>
+                        <label class="field">
+                          <span class="field-label">上下文窗口（可选）</span>
+                          <input type="number" id="defined-model-editor-context-window" min="8192" max="2000000" step="1024" placeholder="留空则使用档位窗口" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">模型类型</span>
+                          <div class="model-modality-tags" id="defined-model-editor-modality-tags" role="radiogroup" aria-label="模型类型">
+                            <button type="button" class="model-modality-tag" data-modality="text" aria-pressed="false">文本</button>
+                            <button type="button" class="model-modality-tag is-active" data-modality="vision" aria-pressed="true">全模态</button>
+                            <button type="button" class="model-modality-tag" data-modality="speech" aria-pressed="false">语音转写</button>
+                            <button type="button" class="model-modality-tag" data-modality="tts" aria-pressed="false">语音合成</button>
+                          </div>
+                        </label>
+                        <label class="field" id="defined-model-editor-voice-field" hidden>
+                          <span class="field-label">合成音色（可选）</span>
+                          <input type="text" id="defined-model-editor-voice" placeholder="留空用服务端默认音色，例如：mimo_default" autocomplete="off" />
+                        </label>
+                        <div class="field">
+                          <span class="field-label">思考档位</span>
+                          <span class="thinking-detect-status" id="defined-model-editor-thinking-status">未检测（点「测试」会一并检测）</span>
+                        </div>
+                      </div>
+                      <div class="defined-model-editor-actions">
+                        <button type="button" class="ghost-btn danger-btn" id="defined-model-editor-delete" hidden>删除模型</button>
+                        <span class="defined-model-editor-spacer"></span>
+                        <span class="save-hint" id="defined-model-editor-test-status"></span>
+                        <button type="button" class="ghost-btn" id="defined-model-editor-test">测试</button>
+                        <button type="button" class="primary-btn" id="defined-model-editor-save">保存</button>
+                      </div>
+                    </div>
+                  </section>
                 </div>
                 <div class="settings-model-panel" data-model-tab="embedding">
-                  <div class="defined-model-toolbar">
-                    <button type="button" class="ghost-btn" id="embedding-model-add">添加</button>
-                  </div>
-                  <div class="embedding-model-list">
-                    <div class="embedding-model-list-head" aria-hidden="true">
-                      <span>模型名称</span>
-                      <span>接口地址</span>
-                      <span>API Key</span>
-                      <span>维度</span>
-                      <span>状态</span>
-                      <span>操作</span>
+                  <div class="settings-list-layer" id="embedding-model-list-layer">
+                    <div class="defined-model-toolbar">
+                      <button type="button" class="ghost-btn" id="embedding-model-add">添加</button>
                     </div>
-                    <div id="embedding-model-list"></div>
+                    <div class="embedding-model-list">
+                      <div class="embedding-model-list-head" aria-hidden="true">
+                        <span>模型名称</span>
+                        <span>接口地址</span>
+                        <span>API Key</span>
+                        <span>维度</span>
+                        <span>状态</span>
+                        <span>操作</span>
+                      </div>
+                      <div id="embedding-model-list"></div>
+                    </div>
                   </div>
+                  <section class="settings-editor-layer" id="embedding-model-editor-layer" hidden>
+                    <div class="defined-model-editor">
+                      <h3 class="settings-subsection-title" id="embedding-model-editor-title">添加向量模型</h3>
+                      <div class="defined-model-editor-body">
+                        <label class="field">
+                          <span class="field-label">模型名称</span>
+                          <input type="text" id="embedding-model-editor-name" placeholder="例如：my-embedding-model" autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">接口地址</span>
+                          <input type="text" id="embedding-model-editor-base-url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">API Key</span>
+                          <input type="password" id="embedding-model-editor-api-key" placeholder="sk-..." autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">维度</span>
+                          <input type="number" id="embedding-model-editor-dimensions" min="1" max="8192" value="1024" />
+                        </label>
+                        <label class="check-row">
+                          <input type="checkbox" id="embedding-model-editor-active" checked />
+                          <span>设为当前向量模型</span>
+                        </label>
+                      </div>
+                      <div class="defined-model-editor-actions">
+                        <button type="button" class="ghost-btn danger-btn" id="embedding-model-editor-delete" hidden>删除模型</button>
+                        <span class="defined-model-editor-spacer"></span>
+                        <span class="save-hint" id="embedding-model-editor-test-status"></span>
+                        <button type="button" class="ghost-btn" id="embedding-model-editor-test">测试</button>
+                        <button type="button" class="primary-btn" id="embedding-model-editor-save">保存</button>
+                      </div>
+                    </div>
+                  </section>
                 </div>
                 <div class="settings-model-panel" data-model-tab="builtin">
-                  <div class="defined-model-toolbar">
-                    <button type="button" class="ghost-btn" id="supplier-add">添加</button>
-                  </div>
-                  <div class="defined-model-list supplier-model-list">
-                    <div class="defined-model-list-head supplier-model-list-head" aria-hidden="true">
-                      <span>名称</span>
-                      <span>接口地址</span>
-                      <span>API Key</span>
-                      <span>已启用模型</span>
-                      <span>操作</span>
+                  <div class="settings-list-layer" id="supplier-model-list-layer">
+                    <div class="defined-model-toolbar">
+                      <button type="button" class="ghost-btn" id="supplier-add">添加</button>
                     </div>
-                    <div id="supplier-list"></div>
+                    <div class="defined-model-list supplier-model-list">
+                      <div class="defined-model-list-head supplier-model-list-head" aria-hidden="true">
+                        <span>名称</span>
+                        <span>接口地址</span>
+                        <span>API Key</span>
+                        <span>已启用模型</span>
+                        <span>操作</span>
+                      </div>
+                      <div id="supplier-list"></div>
+                    </div>
                   </div>
+                  <section class="settings-editor-layer" id="supplier-model-editor-layer" hidden>
+                    <div class="defined-model-editor supplier-model-editor">
+                      <h3 class="settings-subsection-title" id="supplier-editor-title">添加供应商</h3>
+                      <div class="defined-model-editor-body">
+                        <label class="field">
+                          <span class="field-label">名称（可选）</span>
+                          <input type="text" id="supplier-editor-name" placeholder="例如：叠云网关" autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">接口地址</span>
+                          <input type="text" id="supplier-editor-base-url" placeholder="http://127.0.0.1:30001/v1" autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">API Key</span>
+                          <input type="password" id="supplier-editor-api-key" placeholder="sk-..." autocomplete="off" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">User-Agent（可选）</span>
+                          <input type="text" id="supplier-editor-user-agent" placeholder="例如：my-agent/1.0" autocomplete="off" />
+                        </label>
+                        <div class="field">
+                          <span class="field-label">自定义请求头（可选）</span>
+                          <textarea id="supplier-editor-headers" rows="3" placeholder="每行一个，例如：&#10;x-opencode-session: {{sessionId}}&#10;HTTP-Referer: https://example.com" autocomplete="off"></textarea>
+                        </div>
+                        <div class="field">
+                          <span class="field-label">默认 Context 档位</span>
+                          <div class="select-menu context-tier-select" id="supplier-editor-context-tier"></div>
+                          <span class="field-hint">该供应商下未单独指定的模型使用此档位；档位参数在「编码参数」中按档编辑。</span>
+                        </div>
+                        <div class="supplier-editor-models-section">
+                          <div class="supplier-editor-models-head">
+                            <span class="field-label">可用模型</span>
+                            <button type="button" class="ghost-btn" id="supplier-editor-detect">检测模型</button>
+                          </div>
+                          <p class="field-hint" id="supplier-editor-detect-status">列表来自已保存配置。需要刷新时再点「检测模型」；为每个模型选择类型（文本 / 全模态 / 语音转写 / 语音合成）与 Context 档位，默认继承供应商档位。</p>
+                          <div class="supplier-editor-models-list" id="supplier-editor-models-list"></div>
+                        </div>
+                      </div>
+                      <div class="defined-model-editor-actions">
+                        <button type="button" class="ghost-btn danger-btn" id="supplier-editor-delete" hidden>删除</button>
+                        <span class="defined-model-editor-spacer"></span>
+                        <button type="button" class="primary-btn" id="supplier-editor-save">保存</button>
+                      </div>
+                    </div>
+                  </section>
                 </div>
               </form>
             </div>
@@ -2077,6 +2112,24 @@
                 <span class="save-hint" id="knowledge-consol-hint"></span>
               </section>
             </div>
+            <div class="settings-page" data-settings="sessions">
+              <p class="settings-page-desc">
+                侧栏里点「归档」的对话会收到这里 —— <strong>数据一字不丢</strong>，只是不再占侧栏的位置。恢复后回到它原来的工作空间分组；只有「删除」才是真删。
+              </p>
+              <section class="archived-sessions">
+                <div class="archived-sessions-head">
+                  <span class="archived-sessions-summary" id="archived-sessions-summary">读取中…</span>
+                  <input type="search" class="archived-sessions-filter" id="archived-sessions-filter" placeholder="按标题 / 工作空间筛选" autocomplete="off" aria-label="按标题或工作空间筛选已归档对话" />
+                </div>
+                <div class="archived-sessions-list-head" aria-hidden="true">
+                  <span>对话</span>
+                  <span>最后更新</span>
+                  <span>工作空间</span>
+                  <span>操作</span>
+                </div>
+                <div class="archived-sessions-list" id="archived-sessions-list"></div>
+              </section>
+            </div>
             <div class="settings-page" data-settings="skills">
               <div class="settings-embedded-body skills-main-body" id="settings-skills-body">
                 <div class="skills-page active" data-skills-tab="list">
@@ -2166,7 +2219,7 @@
                   </div>
                 </div>
                 <div class="skills-page" data-skills-tab="automation">
-                  <div class="automation-settings-view active">
+                  <div class="automation-settings-view active" id="automation-list-layer">
                     <div class="skills-add-toolbar">
                       <button type="button" class="primary-btn" id="automation-add">添加</button>
                       <span class="save-hint" id="automation-hint">每个任务自动创建专用会话，执行时使用完整 Agent 工具循环</span>
@@ -2184,6 +2237,130 @@
                       <button type="button" class="ghost-btn" id="automation-page-next" disabled>下一页</button>
                     </div>
                   </div>
+                  <!-- 添加/编辑定时任务：与模型三页同一套「两层」结构（列表层 ↔ 编辑层），返回走标题栏箭头 -->
+                  <section class="settings-editor-layer automation-editor-layer" id="automation-editor-layer" hidden>
+                    <form class="automation-editor-form" id="automation-editor-form">
+                      <h3 class="settings-subsection-title" id="automation-editor-title">添加计划</h3>
+                      <input type="hidden" id="automation-edit-id" value="" />
+                      <label class="field">
+                        <span class="field-label">名称</span>
+                        <input type="text" id="automation-name" placeholder="例如：每日 AI 新闻推送" required />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">RRULE（高级，默认由下方设置生成）</span>
+                        <input type="text" id="plan-rrule" placeholder="FREQ=DAILY;BYHOUR=9;BYMINUTE=0" spellcheck="false" />
+                        <span class="field-hint">iCalendar 规则；改下方设置会同步到这里，手动改写则以这里为准。</span>
+                      </label>
+                      <!-- 「关联技能 / 模型」并排（窄了自动换行）；工作空间的说明长，单独占一整行 -->
+                      <div class="automation-field-row">
+                        <div class="field" id="automation-skill-wrap">
+                          <span class="field-label">关联技能（可选，智能体任务）</span>
+                          <div class="select-menu" id="automation-skill"></div>
+                          <span class="field-hint">执行时将 SKILL.md 注入模型上下文；在「技能列表」中启用后在此选择。</span>
+                        </div>
+                        <div class="field" id="automation-model-wrap">
+                          <span class="field-label">模型（可选）</span>
+                          <div class="select-menu" id="automation-model"></div>
+                          <span class="field-hint">定时执行没有会话上下文，计划需自己记住模型；留空则用第一个可用供应商模型。</span>
+                        </div>
+                      </div>
+                      <div class="field" id="automation-workspace-wrap">
+                        <span class="field-label">工作空间（可选）</span>
+                        <div class="select-menu" id="automation-workspace"></div>
+                        <span class="field-hint">留空 = 用执行时当前打开的工作空间；也可选历史对话用过的工作空间，或「手动选择本地目录…」。远端（SSH）工作空间需在执行期间保持连接。</span>
+                      </div>
+                      <label class="field" id="automation-prompt-wrap">
+                        <span class="field-label">提示词</span>
+                        <textarea id="automation-prompt" rows="4" placeholder="描述要执行的任务…"></textarea>
+                      </label>
+                      <div class="field">
+                        <span class="field-label">执行频率</span>
+                        <div class="automation-schedule-tabs skills-category-tabs" role="tablist">
+                          <button type="button" class="automation-schedule-tab skills-category-tab active" data-schedule="periodic">周期</button>
+                          <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="interval">按间隔</button>
+                          <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="once">单次</button>
+                          <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="idle">空闲时</button>
+                          <button type="button" class="automation-schedule-tab skills-category-tab" data-schedule="goal">目标</button>
+                        </div>
+                        <div class="automation-schedule-panel active" data-schedule-panel="periodic">
+                          <div class="field field-inline">
+                            <div class="select-menu" id="automation-periodic-unit"></div>
+                            <div class="select-menu" id="automation-week-day" hidden></div>
+                            <input type="time" id="automation-daily-time" value="09:00" />
+                          </div>
+                        </div>
+                        <div class="automation-schedule-panel" data-schedule-panel="interval">
+                          <div class="field field-inline">
+                            <span>每</span>
+                            <input type="number" id="automation-interval-value" min="1" max="1440" value="60" aria-label="间隔数量" />
+                            <div class="select-menu" id="automation-interval-unit"></div>
+                          </div>
+                        </div>
+                        <div class="automation-schedule-panel" data-schedule-panel="once">
+                          <label class="field">
+                            <span class="field-label">执行时间</span>
+                            <input type="datetime-local" id="automation-run-at" />
+                            <span class="field-hint">到点执行一次，跑完自动停用；重新启用 = 重新排队。</span>
+                          </label>
+                        </div>
+                        <div class="automation-schedule-panel" data-schedule-panel="idle">
+                          <p class="settings-page-desc">无活跃 Agent 运行且静默一段时间后自动执行一次；跑完自动停用，重新启用即重新排队。</p>
+                        </div>
+                        <div class="automation-schedule-panel" data-schedule-panel="goal">
+                          <label class="field">
+                            <span class="field-label">目标（什么状态算达成）</span>
+                            <textarea id="automation-goal-objective" rows="2" placeholder="例如：工作区里 greet.py 的 python check_greet.py 退出码为 0，全部用例通过"></textarea>
+                            <span class="field-hint">每轮交接班的第一行就是它：模型据此判断这一步该做什么。检查命令只是「做没做完」的机器判据，替代不了这句话。</span>
+                          </label>
+                          <label class="field">
+                            <span class="field-label">验收检查（每行一条命令）</span>
+                            <textarea id="automation-goal-verify" rows="3" placeholder="例如：npm test&#10;留空 = 未验证模式：照样能跑，但完成申请不会被代码核对，事实块会标注「未验证」"></textarea>
+                            <span class="field-hint">由模型在轮内决定什么时候跑、跑哪条（goal_check），退出码 0 = 通过；检查通过的事实是完成申请的唯一依据。留空则不核对。</span>
+                          </label>
+                          <div class="field-row">
+                            <label class="field">
+                              <span class="field-label">最多轮次（留空用默认）</span>
+                              <input type="number" id="automation-goal-attempts" min="1" max="48" placeholder="36" />
+                            </label>
+                            <label class="field">
+                              <span class="field-label">时长预算·分钟（留空用默认）</span>
+                              <input type="number" id="automation-goal-wall-min" min="30" max="2880" step="30" placeholder="1440" />
+                            </label>
+                          </div>
+                          <label class="field">
+                            <span class="field-label">命令工作目录（可选）</span>
+                            <input type="text" id="automation-goal-cwd" placeholder="留空则用计划运行的工作区" />
+                          </label>
+                          <p class="settings-page-desc">每轮把检查事实写回计划（退出码、输出尾巴、本轮改了几次文件），模型据此决定下一轮做什么；没做完就自动接下一轮，直到申请完成、报阻塞、或轮次/时长预算用完。需要应用保持运行。</p>
+                        </div>
+                        <!-- 次数属于「多久跑一次」的一部分：紧跟频率控件，且只在有周期语义的页签显示 -->
+                        <div class="field field-inline automation-schedule-extras" id="automation-run-count-wrap" hidden>
+                          <span>总共执行</span>
+                          <input type="number" id="automation-run-count" min="1" max="9999" placeholder="不限" aria-label="总共执行次数" />
+                          <span>次</span>
+                        </div>
+                      </div>
+                      <!-- 生效范围：单次/空闲/目标没有「重复范围」概念，整行随页签隐藏 -->
+                      <div class="field-row automation-schedule-extras" id="automation-date-range" hidden>
+                        <label class="field">
+                          <span class="field-label">生效开始（可选）</span>
+                          <input type="date" id="automation-date-start" />
+                        </label>
+                        <label class="field">
+                          <span class="field-label">生效结束（可选）</span>
+                          <input type="date" id="automation-date-end" />
+                        </label>
+                      </div>
+                      <span class="field-hint automation-schedule-extras" id="automation-limit-hint" hidden>「总共执行次数」与「生效结束」二选一：填了次数就按次数截断，跑满后自动停用。</span>
+                      <label class="check-row">
+                        <input type="checkbox" id="automation-enabled" checked />
+                        <span>启用任务</span>
+                      </label>
+                      <div class="form-actions automation-editor-actions">
+                        <button type="submit" class="primary-btn">保存</button>
+                      </div>
+                    </form>
+                  </section>
                 </div>
               </div>
             </div>
@@ -2430,25 +2607,6 @@
                 </div>
                 <span class="save-hint" id="encoding-params-hint"></span>
                 <div id="encoding-params-root" class="encoding-params-root"></div>
-        <div class="encoding-params-group" id="planner-router-group">
-          <h3 class="encoding-params-group-title">子 Agent 判定模型（可选）</h3>
-          <p class="settings-page-desc">
-            「多 Agent 并行执行」打开后，每一轮先由判定模型回答一句「这活要不要拆成多路并行」。这里留空 = 用本轮主模型与它的接口地址。
-          </p>
-          <label class="field">
-            <span class="field-label">判定模型名</span>
-            <input type="text" id="planner-router-model" placeholder="例如 glm-5.3-flash（留空 = 主模型）" />
-          </label>
-          <label class="field">
-            <span class="field-label">判定接口地址</span>
-            <input type="text" id="planner-router-base-url" placeholder="https://…/v1（留空 = 主模型端点）" />
-          </label>
-          <label class="field">
-            <span class="field-label">判定 API Key</span>
-            <input type="password" id="planner-router-api-key" placeholder="留空 = 主模型密钥" />
-          </label>
-          <span class="save-hint" id="planner-router-hint"></span>
-        </div>
               </div>
             </div>
             <div class="help-page" data-help-tab="about">
@@ -2469,155 +2627,6 @@
           </div>
         </div>
       </div>
-    </div>
-
-    <div class="defined-model-editor-overlay" id="defined-model-editor-overlay" hidden>
-      <form class="defined-model-editor" id="defined-model-editor-form" role="dialog" aria-modal="true" aria-labelledby="defined-model-editor-title">
-        <header class="defined-model-editor-head">
-          <h2 id="defined-model-editor-title">添加模型</h2>
-          <button type="button" class="titlebar-btn titlebar-btn-win titlebar-btn-close" id="defined-model-editor-close" data-win-control="close" title="关闭" aria-label="关闭"></button>
-        </header>
-        <div class="defined-model-editor-body">
-          <label class="field">
-            <span class="field-label">模型名称</span>
-            <input type="text" id="defined-model-editor-name" placeholder="例如：my-chat-model" autocomplete="off" required />
-          </label>
-          <label class="field">
-            <span class="field-label">接口地址</span>
-            <input type="text" id="defined-model-editor-base-url" placeholder="http://127.0.0.1:30001/v1" autocomplete="off" required />
-          </label>
-          <label class="field">
-            <span class="field-label">API Key</span>
-            <input type="password" id="defined-model-editor-api-key" placeholder="sk-..." autocomplete="off" />
-          </label>
-          <label class="field">
-            <span class="field-label">User-Agent（可选）</span>
-            <input type="text" id="defined-model-editor-user-agent" placeholder="例如：my-agent/1.0" autocomplete="off" />
-          </label>
-          <div class="field">
-            <span class="field-label">自定义请求头（可选）</span>
-            <textarea id="defined-model-editor-headers" rows="3" placeholder="每行一个，例如：&#10;x-opencode-session: {{sessionId}}&#10;HTTP-Referer: https://example.com" autocomplete="off"></textarea>
-          </div>
-          <div class="field">
-            <span class="field-label">Context 档位</span>
-            <div class="select-menu context-tier-select" id="defined-model-editor-context-tier"></div>
-          </div>
-          <label class="field">
-            <span class="field-label">上下文窗口（可选）</span>
-            <input type="number" id="defined-model-editor-context-window" min="8192" max="2000000" step="1024" placeholder="留空则使用档位窗口" />
-          </label>
-          <label class="field">
-            <span class="field-label">模型类型</span>
-            <div class="model-modality-tags" id="defined-model-editor-modality-tags" role="radiogroup" aria-label="模型类型">
-              <button type="button" class="model-modality-tag" data-modality="text" aria-pressed="false">文本</button>
-              <button type="button" class="model-modality-tag is-active" data-modality="vision" aria-pressed="true">全模态</button>
-              <button type="button" class="model-modality-tag" data-modality="speech" aria-pressed="false">语音转写</button>
-              <button type="button" class="model-modality-tag" data-modality="tts" aria-pressed="false">语音合成</button>
-            </div>
-          </label>
-          <label class="field" id="defined-model-editor-voice-field" hidden>
-            <span class="field-label">合成音色（可选）</span>
-            <input type="text" id="defined-model-editor-voice" placeholder="留空用服务端默认音色，例如：mimo_default" autocomplete="off" />
-          </label>
-        </div>
-        <footer class="defined-model-editor-actions">
-          <button type="button" class="ghost-btn danger-btn" id="defined-model-editor-delete" hidden>删除模型</button>
-          <button type="button" class="ghost-btn" id="defined-model-editor-test">测试</button>
-          <span class="save-hint" id="defined-model-editor-test-status"></span>
-          <span class="defined-model-editor-spacer"></span>
-          <button type="button" class="ghost-btn" id="defined-model-editor-cancel">取消</button>
-          <button type="submit" class="primary-btn">保存</button>
-        </footer>
-      </form>
-    </div>
-
-    <div class="defined-model-editor-overlay" id="embedding-model-editor-overlay" hidden>
-      <form class="defined-model-editor" id="embedding-model-editor-form" role="dialog" aria-modal="true" aria-labelledby="embedding-model-editor-title">
-        <header class="defined-model-editor-head">
-          <h2 id="embedding-model-editor-title">添加向量模型</h2>
-          <button type="button" class="titlebar-btn titlebar-btn-win titlebar-btn-close" id="embedding-model-editor-close" data-win-control="close" title="关闭" aria-label="关闭"></button>
-        </header>
-        <div class="defined-model-editor-body">
-          <label class="field">
-            <span class="field-label">模型名称</span>
-            <input type="text" id="embedding-model-editor-name" placeholder="例如：my-embedding-model" autocomplete="off" required />
-          </label>
-          <label class="field">
-            <span class="field-label">接口地址</span>
-            <input type="text" id="embedding-model-editor-base-url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" autocomplete="off" required />
-          </label>
-          <label class="field">
-            <span class="field-label">API Key</span>
-            <input type="password" id="embedding-model-editor-api-key" placeholder="sk-..." autocomplete="off" />
-          </label>
-          <label class="field">
-            <span class="field-label">维度</span>
-            <input type="number" id="embedding-model-editor-dimensions" min="1" max="8192" value="1024" />
-          </label>
-          <label class="check-row">
-            <input type="checkbox" id="embedding-model-editor-active" checked />
-            <span>设为当前向量模型</span>
-          </label>
-        </div>
-        <footer class="defined-model-editor-actions">
-          <button type="button" class="ghost-btn danger-btn" id="embedding-model-editor-delete" hidden>删除模型</button>
-          <button type="button" class="ghost-btn" id="embedding-model-editor-test">测试</button>
-          <span class="save-hint" id="embedding-model-editor-test-status"></span>
-          <span class="defined-model-editor-spacer"></span>
-          <button type="button" class="ghost-btn" id="embedding-model-editor-cancel">取消</button>
-          <button type="submit" class="primary-btn">保存</button>
-        </footer>
-      </form>
-    </div>
-
-    <div class="defined-model-editor-overlay" id="supplier-editor-overlay" hidden>
-      <form class="defined-model-editor supplier-model-editor" id="supplier-editor-form" role="dialog" aria-modal="true" aria-labelledby="supplier-editor-title">
-        <header class="defined-model-editor-head">
-          <h2 id="supplier-editor-title">添加供应商</h2>
-          <button type="button" class="titlebar-btn titlebar-btn-win titlebar-btn-close" id="supplier-editor-close" data-win-control="close" title="关闭" aria-label="关闭"></button>
-        </header>
-        <div class="defined-model-editor-body">
-          <label class="field">
-            <span class="field-label">名称（可选）</span>
-            <input type="text" id="supplier-editor-name" placeholder="例如：叠云网关" autocomplete="off" />
-          </label>
-          <label class="field">
-            <span class="field-label">接口地址</span>
-            <input type="text" id="supplier-editor-base-url" placeholder="http://127.0.0.1:30001/v1" autocomplete="off" required />
-          </label>
-          <label class="field">
-            <span class="field-label">API Key</span>
-            <input type="password" id="supplier-editor-api-key" placeholder="sk-..." autocomplete="off" />
-          </label>
-          <label class="field">
-            <span class="field-label">User-Agent（可选）</span>
-            <input type="text" id="supplier-editor-user-agent" placeholder="例如：my-agent/1.0" autocomplete="off" />
-          </label>
-          <div class="field">
-            <span class="field-label">自定义请求头（可选）</span>
-            <textarea id="supplier-editor-headers" rows="3" placeholder="每行一个，例如：&#10;x-opencode-session: {{sessionId}}&#10;HTTP-Referer: https://example.com" autocomplete="off"></textarea>
-          </div>
-          <div class="field">
-            <span class="field-label">默认 Context 档位</span>
-            <div class="select-menu context-tier-select" id="supplier-editor-context-tier"></div>
-            <span class="field-hint">该供应商下未单独指定的模型使用此档位；档位参数在「编码参数」中按档编辑。</span>
-          </div>
-          <div class="supplier-editor-models-section">
-            <div class="supplier-editor-models-head">
-              <span class="field-label">可用模型</span>
-              <button type="button" class="ghost-btn" id="supplier-editor-detect">检测模型</button>
-            </div>
-            <p class="field-hint" id="supplier-editor-detect-status">列表来自已保存配置。需要刷新时再点「检测模型」；为每个模型选择类型（文本 / 全模态 / 语音转写 / 语音合成）与 Context 档位，默认继承供应商档位。</p>
-            <div class="supplier-editor-models-list" id="supplier-editor-models-list"></div>
-          </div>
-        </div>
-        <footer class="defined-model-editor-actions">
-          <button type="button" class="ghost-btn danger-btn" id="supplier-editor-delete" hidden>删除</button>
-          <span class="defined-model-editor-spacer"></span>
-          <button type="button" class="ghost-btn" id="supplier-editor-cancel">取消</button>
-          <button type="submit" class="primary-btn">保存</button>
-        </footer>
-      </form>
     </div>
 
     <div class="worktree-apply-overlay" id="worktree-apply-overlay" hidden>
@@ -2759,7 +2768,6 @@
     <script src="./renderer-chat-history.js"></script>
     <script src="./renderer-pane-layout.js"></script>
     <script src="./renderer-tool-results.js"></script>
-    <script src="./renderer-dialog-utils.js"></script>
     <!-- settings: permissions, skills, mcp -->
     <script src="./renderer-permissions.js"></script>
     <script src="./renderer-sandbox-approval.js"></script>
@@ -2768,6 +2776,7 @@
     <script src="./renderer-help.js"></script>
     <script src="./renderer-update.js"></script>
     <script src="./renderer-settings-shell.js"></script>
+    <script src="./renderer-sessions-settings.js"></script>
     <script src="./renderer-shortcuts.js"></script>
     <script src="./renderer-skills-grid.js"></script>
     <script src="./renderer-skills-ui.js"></script>

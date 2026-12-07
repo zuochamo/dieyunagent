@@ -373,7 +373,7 @@ function syncHistoryRowActions(actions, thinking, isBackgroundRun) {
   const arch = document.createElement('button');
   arch.type = 'button';
   arch.className = 'history-act';
-  arch.title = '归档';
+  arch.title = '归档（数据一字不动，可在 设置 → 会话 里找回）';
   arch.textContent = '⊟';
   actions.appendChild(arch);
 
@@ -1374,6 +1374,22 @@ async function continueFromLastSession() {
   await continueFromHandoff(latest);
 }
 
+/**
+ * 归档 / 恢复到列表。
+ *
+ * 归档是软删除（`sessions.archived = 1`），原文一字不丢 —— 但它同时把这一行从主列表移走。
+ *
+ * **刻意不在归档成功后弹提示**（2026-12-06 用户要求去掉）：归档是用户自己点的一个轻动作，
+ * 点完列表里那一行消失、当前会话自动换新，反馈已经足够；再弹一条「数据一字不动，可在设置里
+ * 找回」每次都挡在眼前，属于噪音。
+ *
+ * 「归档 ≠ 删除」这件事只在**决策点**上说一次：
+ * - 删除确认框（`deleteSession`）里写明「只想让它从列表里消失…点「归档」（数据一字不动…）」；
+ * - 侧栏行内「归档」的 tooltip（`renderHistoryList`）；
+ * - 归档列表本身在 设置 →「会话」（唯一来源 `renderer-sessions-settings.js`）。
+ *
+ * 失败必须说话：那是不受用户控制的异常，不能静默。
+ */
 async function archiveSession(sessionId, archived) {
   if (!gwState.authed) return;
   try {
@@ -1384,6 +1400,11 @@ async function archiveSession(sessionId, archived) {
     await refreshHistoryList();
   } catch (err) {
     console.warn(err);
+    if (typeof showAgentToast === 'function') {
+      showAgentToast(archived ? '归档失败' : '恢复失败', (err && err.message) || String(err), {
+        variant: 'warn'
+      });
+    }
   }
 }
 
@@ -1410,7 +1431,13 @@ async function purgeSessionRecords(sessionId) {
 
 async function deleteSession(sessionId) {
   if (!gwState.authed) return;
-  if (!window.confirm('确定删除这条对话？此操作不可恢复。')) return;
+  if (
+    !window.confirm(
+      '确定删除这条对话？消息、折叠归档与运行记录都会一并删掉，不可恢复。\n\n' +
+        '只想让它从列表里消失、以后还能找回：点「归档」（数据一字不动，设置 →「会话」里可以恢复）。'
+    )
+  )
+    return;
   try {
     await purgeSessionRecords(sessionId);
     if (sessionId === currentSessionId) {
@@ -1918,13 +1945,28 @@ async function createNewSession(workspacePath, opts = {}) {
  * 典型的现场是「我明明发了一句话，它却从对话里消失了」（2026-11-13）。
  * 所以这里只记录「本轮结束后必须补一次真回源」（`isSessionCacheDiverged`）。
  *
- * @param {{ forceRefresh?: boolean, activeRun?: boolean, cacheStale?: boolean, cached?: boolean, diverged?: boolean }} input
- * @returns {'fresh'|'cache'|'cache-diverged'}
+ * 同理，「视图本来就在这条会话上」时也必须单独判：缓存只在**加载 / 离开会话**时写，
+ * 它可能比屏幕上的少一整轮（刚发出去、落库还在后台跑的那条 user 行，或刚收到的回复）。
+ * 拿它重画一次，就是把用户刚发的那句话从屏幕上抹掉 —— 2026-12-04 现场：点一下侧栏里
+ * **当前正在看的**那条会话（同会话也会走 `switchSession`），刚发的「填了日期，合同号应该
+ * 自动生成吧。」连同它的图片整条消失；十分钟后答案落下，界面上只剩「回答」没有「提问」。
+ *
+ * @param {{ forceRefresh?: boolean, activeRun?: boolean, cacheStale?: boolean, cached?: boolean, diverged?: boolean, viewOwns?: boolean }} input
+ * @returns {'fresh'|'cache'|'cache-diverged'|'view'}
  */
 function resolveChatLoadMode(input) {
   const i = input || {};
   // 已经记过「上一轮欠一次回源」：这次必须真读库
   if (i.cacheStale || i.diverged) return 'fresh';
+  if (i.viewOwns) {
+    // 视图就是这条会话：默认不重画（`messages` 比缓存新），**但显式要求回源例外**。
+    // `forceRefresh` 的调用方说的是「库里比视图新」——对端来信（`renderer-peer.js`）、
+    // 频道 / 心跳跑完一轮（`refreshSessionAfterBackgroundTurn`，它还先作废了缓存）、
+    // 手机在同一会话落库。本轮自己还在跑时才降级成不重画（并记账）：
+    // 那时重画就是拿缓存盖掉刚发出去的那一轮（2026-12-04 的现场）。
+    if (i.forceRefresh && !i.activeRun) return 'fresh';
+    return 'view';
+  }
   if (!i.cached) return 'fresh';
   if (i.activeRun) return i.forceRefresh ? 'cache-diverged' : 'cache';
   return 'cache';
@@ -1943,9 +1985,31 @@ async function loadChatFromGateway(switchGen, targetSessionId, opts = {}) {
   const diverged =
     typeof isSessionCacheDiverged === 'function' && isSessionCacheDiverged(sessionId);
   let cached = getSessionMessageCache(sessionId);
-  const mode = resolveChatLoadMode({ forceRefresh, activeRun, cacheStale, cached: !!cached, diverged });
+  // 视图已经是这条会话（且不是空对话）：屏幕上那份至少和缓存一样新，别用缓存覆盖它。
+  const viewOwns =
+    typeof messagesBelongToSession === 'function' &&
+    messagesBelongToSession(sessionId) &&
+    messages.length > 0;
+  const mode = resolveChatLoadMode({
+    forceRefresh,
+    activeRun,
+    cacheStale,
+    cached: !!cached,
+    diverged,
+    viewOwns
+  });
   if (mode === 'cache-diverged' && typeof markSessionCacheDiverged === 'function') {
     markSessionCacheDiverged(sessionId);
+  }
+  if (mode === 'view') {
+    if (guarded && !isActiveSessionSwitch(switchGen)) return false;
+    if (sessionId !== currentSessionId) return false;
+    // 跑动中被要求回源（对端来信 / 后台落库）：不重画（缓存比视图旧，重画就是回滚），
+    // 但把这笔账记下来 —— 本轮结束时 `finalizeSendAgentRun` 会补一次真回源。
+    if (activeRun && forceRefresh && typeof markSessionCacheDiverged === 'function') {
+      markSessionCacheDiverged(sessionId);
+    }
+    return true;
   }
   if (mode === 'fresh') cached = null;
   try {

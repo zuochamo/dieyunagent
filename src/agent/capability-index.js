@@ -176,7 +176,8 @@ function formatCapabilityBlock(input = {}) {
 
   if (permissions.hostControl === true) {
     lines.push(
-      '工具名与参数见 schema。Windows 的 host_exec 是 cmd，不是 PowerShell；python -c 双引号内不要写分号。' +
+      '工具名与参数见 schema。Windows 的 host_exec 是 cmd，不是 PowerShell；`;` 在 cmd 里不是命令分隔符' +
+        '（只有 & && || 是），分号可以照写；临时设环境变量写成 set "K=V" & cmd。' +
         '失败看 errorCode/suggestedFix；大输出看 outputFile。'
     );
   }

@@ -152,6 +152,15 @@ const AGENT_LIMITS_DEFAULTS = {
   // abort 必须 > llmReconnectMaxWaitMs(30min)，否则把「合法重连等待」误判成卡死。
   runStallWarnMs: 5 * 60 * 1000,
   runStallAbortMs: 45 * 60 * 1000,
+  /**
+   * 会话级单写者（`run-cancel-registry.claimSessionRun`）：同会话新 run 到达时，
+   * 已对旧 run 发 abort，这里只限「等它真正收尾」的上限。超时也要开新 run —— 旧 run 已被
+   * 取消（LLM / 工具循环都断了），留着不跑只会让用户等更久；超时本身会打一行
+   * `run.supersede_timeout` 便于排查「为什么还偶发交错」。
+   * 8s 的依据：正常收尾（冲进度、落撤回检查点、释放 trace 订阅）实测 < 1s；
+   * 卡在收尾段（等一次 10s 的 `agent.run.cancel` 回包）也在这个窗口内。
+   */
+  sessionSupersedeWaitMs: 8 * 1000,
   writeSmellHintMaxItems: 3,
   writeSmellHintMaxChars: 480,
   writeSmellScanTimeoutMs: 1500,
@@ -843,7 +852,7 @@ const AGENT_LIMITS_SCHEMA = [
       {
         key: 'plannerMultiAgentEnabled',
         label: '多 Agent 并行执行',
-        hint: '允许（不强制）：每轮开工前由侧模型判断这句是否值得拆成多路并行（各一份 worktree，改完在变更面板合并），判不准就走普通工具循环。需 git 工作区。判定（结论 + 理由 + 判定模型思考）会写在思考区第一张卡「调度 · 侧模型判定」。侧模型在本页下方「子 Agent 判定模型」里单独指定，留空用主模型。只在打开的档位生效',
+        hint: '允许（不强制）：模型在执行途中自己判出「剩下 ≥2 个彼此独立、都要改文件/跑命令的交付物」时调 `fan_out`，才起 planner（各一份 worktree，改完在变更面板合并）。需 git 工作区。计划里只有 1 个执行器时自动收手、退回普通循环（不建副本、不额外验收汇总）。为什么走 planner（模型原话）会写在思考区第一张卡「调度 · 中途改道」。只在打开的档位生效',
         type: 'boolean'
       },
       {

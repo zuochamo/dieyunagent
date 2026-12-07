@@ -96,6 +96,14 @@ pub struct StartParams {
     /// 第一轮的增量会丢。
     #[serde(default)]
     pub run_id: Option<String>,
+    /// 思考档位（`reasoning_effort` 的上行拼写；空 = 不发该字段）。
+    ///
+    /// 值的唯一来源是 Node `src/agent/thinking-effort.js`（档位枚举 + 归一）。
+    /// 内核**不读它做判定**：它由 `rpc::drive_spec` 取到、经出站投影原样并进请求体
+    /// （出站形状只有一个作者，见 `agent/outbound.rs`）。留字段是为了
+    /// `core-contracts.d.ts` 不漂。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 /// @contract Node 侧按字段读/写（`types/core-contracts.d.ts` 由它生成，字段漂了 `npm run check:js` 会红）

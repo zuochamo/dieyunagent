@@ -9,6 +9,79 @@ use std::sync::{Mutex, OnceLock};
 use super::*;
 
 impl MemoryStore {
+    /// 撤回/删除一轮**之前**先留档：这是本层唯一「删消息留痕」的实现。
+    ///
+    /// 为什么必须有：`DELETE FROM messages` 是全仓唯一的裸删除路径，而会话行与标题都留着
+    /// （`title_source = ai` 说明真的聊过）。删完只剩「有标题、0 条消息」——用户看到的
+    /// 就是「我说过的话消失了」，且不可恢复（2026-12-05 自用 Bug 报告 BUG-7：43 个这样的会话，
+    /// 其中 9 条是真实对话）。
+    ///
+    /// 留档进 `compaction_archives.folded_text`：与折叠共用**同一条读出口**
+    /// （`memory.compaction_folded`），不另造「回收站」表；行里 `summary.kind` 标成
+    /// `turn_delete`，读的时候能分清「这是被撤回的原文」而不是「这是压缩掉的旧输出」。
+    ///
+    /// @returns 归档行 id（没有可留的内容时为 None）
+    fn archive_messages_before_delete(
+        &self,
+        session_id: &str,
+        ids: &[i64],
+    ) -> Result<Option<i64>, CoreError> {
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let (rows, workspace) = self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT role, content FROM messages WHERE id = ?1 AND session_id = ?2",
+            )?;
+            let mut rows: Vec<(String, String)> = Vec::new();
+            for mid in ids {
+                let hit = stmt
+                    .query_row(params![mid, session_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .optional()?;
+                if let Some(pair) = hit {
+                    rows.push(pair);
+                }
+            }
+            let workspace: Option<String> = conn
+                .query_row(
+                    "SELECT workspace_path FROM sessions WHERE id = ?1",
+                    params![session_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            Ok((rows, workspace))
+        })?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut transcript = String::from("【被撤回/删除的对话原文，未参与任何压缩】");
+        for (role, content) in &rows {
+            transcript.push_str(&format!("\n\n【{role}】{content}"));
+        }
+        let saved = self.save_compaction_archive(CompactionArchiveInput {
+            session_id: Some(session_id.to_string()),
+            workspace_path: workspace,
+            tokens_before: None,
+            tokens_after: None,
+            // **不能给 `summary` 文本**：`recent_compaction_archives` 读的是 `summary_text`，
+            // 而它唯一的两个消费者（`system-prompt-prep.js` / `renderer-agent-session.js`）
+            // 都拿最新一行当「上一轮压缩背景」注入。写一句人话摘要进去，用户撤一次撤回后，
+            // 之后**每一轮**系统提示里都会出现一条假的【本会话压缩摘要】，还会把真正的
+            // 折叠摘要挤掉（`limit: 1`）。这里只留结构标记 `kind`：退回的原文在
+            // `folded_text`（首行自带「未参与任何压缩」的说明），检索口见 `search_compaction_folded`。
+            summary: Some(json!({
+                "kind": "turn_delete",
+                "messages": rows.len() as i64
+            })),
+            folded_transcript: Some(transcript),
+            folded_text: None,
+        })?;
+        Ok(saved.get("id").and_then(Value::as_i64))
+    }
+
     pub fn delete_turn_messages(
         &self,
         session_id: &str,
@@ -40,6 +113,13 @@ impl MemoryStore {
         if ids.is_empty() {
             return Ok(json!({ "ok": true, "deleted": 0, "messageId": [] }));
         }
+
+        // 先留档再删：裸 DELETE 是「用户原话不可恢复」的唯一来源（见本函数上方 BUG-7 注释）。
+        //
+        // 契约（有意如此）：**留档失败 → 撤回失败**，一条消息都不删。理由是两个错之间
+        // 「撤回没做成」是可见、可重试的，「原文悄悄没了」是不可恢复的；宁可让用户看到
+        // 一次失败，也不接受「界面说撤回了、话却找不回来」。
+        let archived_id = self.archive_messages_before_delete(sid, &ids)?;
 
         let deleted = self.with_conn(|conn| -> Result<i64, CoreError> {
             let mut deleted = 0i64;
@@ -101,7 +181,12 @@ impl MemoryStore {
             Ok(deleted)
         })?;
 
-        Ok(json!({ "ok": true, "deleted": deleted, "messageId": ids }))
+        Ok(json!({
+            "ok": true,
+            "deleted": deleted,
+            "messageId": ids,
+            "archivedId": archived_id
+        }))
     }
 
     /// 账本自愈（**唯一**实现，幂等）：孤儿项目 scope + 悬空归纳作业 + 僵尸运行行。

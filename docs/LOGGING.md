@@ -22,6 +22,7 @@
 | 现象 | 先看 | 再看 |
 |------|------|------|
 | 聊天气泡不更新 | Renderer DevTools console | Main `[dieyun:agent]` |
+| **回答说到一半「断了」/ 怀疑同一会话有多个 run 在写** | Main `[dieyun:agent] run.start` 与 `run.end`（每条 run 恰好一对：`reason=completed｜round_limit｜context_overflow｜aborted｜superseded｜error`，带 `rounds` / `tools` / `durationMs`） | `[dieyun:agent] run.superseded`（新消息顶掉旧 run，`old=… new=…`）、`run.supersede_timeout`（8s 内旧 run 没收尾）；两者都没有却长时间无 `run.end` ⇒ 卡在某个 await（再看 `RUN_STALL`） |
 | 手机无流式回复 | `[dieyun:mobile]` task.progress | Renderer `pushAgentServiceProgress` |
 | 工具执行失败 | `[dieyun:gateway]` RPC 错误 | 对应 tool handler |
 | 索引 / 记忆异常 | `[dieyun:core]` | `memory.*` / `codebase.*` RPC |

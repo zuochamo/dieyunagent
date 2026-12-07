@@ -66,15 +66,20 @@ const SANDBOX_MODE_META = Object.freeze({
  *
  * 分两种匹配方式，区别是「匹配位置」：
  * - 正则：命中**任意位置**即高危（`format c:`、`rm -rf /` 这种串不会正常出现在检索词里）。
- * - `DENY_COMMAND_WORDS`：只在**命令位置**（子命令 argv0）命中才算。否则 `grep -rn shutdown src/`、
- *   `git commit -m "fix reboot loop"` 会被当成关机杀掉 —— 那是纯只读命令，误杀的代价比漏检更高
- *   （用户会以为沙箱坏了）。关机/重启本来也不会写在别的命令的参数里。
+ * - 命令位置（`DENY_COMMAND_WORDS` 与 `matchDangerousDeleteCommand`）：只在**子命令 argv0**
+ *   命中才算。否则 `grep -rn shutdown src/`、`git commit -m "fix reboot loop"` 会被当成关机杀掉；
+ *   同理 `grep -rn "del" /src`、`cp -r src/rd /srv` 里的 `del` / `rd` 只是检索词与路径段 ——
+ *   那是纯只读命令，误杀的代价比漏检更高（用户会以为沙箱坏了，而且 deny 不吃 ask-once，
+ *   会话里没有任何绕法）。关机/删除命令本来也不会写在别的命令的参数里。
  */
 const SANDBOX_DENY_LIST = Object.freeze([
   // 磁盘/系统级破坏
   /\brm\s+-rf\s+\/\s/,
   /\brm\s+-rf\s+\/\s*$/i,
-  /\bdel\s+\/[sfq]/i,
+  // `del` / `rd` 一族**不在这里**：它们与 shutdown 同形 —— `del`、`rd` 是极常见的检索词与
+  // 路径段，写成「任意位置命中即高危」的正则会误杀只读命令（实测 `grep -rn "del" /src`、
+  // `cp -r src/rd /srv` 全被拒）。判定搬进 `matchDangerousDeleteCommand`（命令位置 + 只看
+  // 该命令自己的开关/通配符），唯一实现留在本文件。
   /\bformat\s+[a-z]:/i,
   /\bmkfs(\.|\s)/i,
   /\bdiskpart\b/i,
@@ -123,6 +128,15 @@ function stripShellQuotedSegments(cmd) {
     .replace(/"(?:\\.|[^"\\])*"/g, '""');
 }
 
+/** 命令词归一（`"DEL"` / `rd.exe` → `del` / `rd`）：`commandWords` 与删除命令判定共用。 */
+function normalizeCommandWord(token) {
+  return String(token || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\.exe$/, '');
+}
+
 /** 一条命令里各子命令的 argv0（已剥引号、跳过 sudo/cmd/timeout 这类包装器及其取值）。 */
 function commandWords(cmd) {
   const out = [];
@@ -134,11 +148,54 @@ function commandWords(cmd) {
       // 跳过包装器的取值：`sudo -u root`、`timeout 30`、`cmd /c`
       while (i < tokens.length && /^(?:[-\/]\S*|\d+)$/.test(tokens[i])) i += 1;
     }
-    if (i < tokens.length) {
-      out.push(tokens[i].toLowerCase().replace(/^["']|["']$/g, '').replace(/\.exe$/, ''));
-    }
+    if (i < tokens.length) out.push(normalizeCommandWord(tokens[i]));
   }
   return out;
+}
+
+/** 删文件 / 删目录类命令（Windows 语义）。`erase` = `del`，`rd` = `rmdir`。 */
+const DELETE_COMMAND_WORDS = Object.freeze(['del', 'erase', 'rd', 'rmdir']);
+
+/**
+ * 「递归 / 强删」的**短开关**：`/s`（整棵树）、`/f`（连只读/隐藏一起删）、`/s /q`、`/F`。
+ *
+ * `/q` 只是「不再逐个确认」，删一个明确写出来的文件不是高危操作 —— 早先把 `/q` 也算进去，
+ * 结果是删一个探针文件 `del /q out\x.txt` 被拒，提示还建议「改用临时脚本」，为了删一个文件
+ * 反而要再写一个文件（2026-12-05 自用 Bug 报告 IMPROVE-1）。
+ */
+const DELETE_DANGEROUS_SWITCH_RE = /^\/[a-z]*[sf][a-z]*$/i;
+
+/**
+ * 删命令的高危判定（**唯一实现**）：argv0 必须是删命令，且它**自己的**参数里有递归/强删开关，
+ * 或者有通配符（`del /q *.log` 一次删一片、不可恢复 —— 放宽的只是「删一个写明的文件」）。
+ *
+ * 为什么必须锚在命令位置：`del` / `rd` / `erase` 是极常见的检索词与路径段，
+ * 「任意位置命中即高危」会把 `grep -rn "del" /src`、`grep -rn "del" ./src/*.js`、
+ * `cp -r src/rd /srv` 全判成删盘 —— deny 不吃 ask-once，会话里没有任何绕法。
+ *
+ * 引号不先剥掉：`cmd /c "rd /s /q build"` 与 `del "*.log"` 的开关/通配符就在引号里，
+ * 而 argv0 已经限定成删命令，不会把别的命令的参数读成开关。
+ *
+ * @param {string} cmd
+ * @returns {string|null} 命中说明（与 `matchDangerousCommand` 的返回同形，供排查看）
+ */
+function matchDangerousDeleteCommand(cmd) {
+  for (const seg of String(cmd || '').split(SHELL_SEGMENT_SPLIT_RE)) {
+    const tokens = seg.trim().split(/\s+/).filter(Boolean);
+    let i = 0;
+    // 与 commandWords 同一套包装器跳过规则（`cmd /c rd /s /q build`）
+    while (i < tokens.length && DENY_WRAPPER_WORDS.has(tokens[i].toLowerCase())) {
+      i += 1;
+      while (i < tokens.length && /^(?:[-\/]\S*|\d+)$/.test(tokens[i])) i += 1;
+    }
+    if (i >= tokens.length) continue;
+    const argv0 = normalizeCommandWord(tokens[i]);
+    if (!DELETE_COMMAND_WORDS.includes(argv0)) continue;
+    for (const arg of tokens.slice(i + 1)) {
+      if (DELETE_DANGEROUS_SWITCH_RE.test(arg) || /[*?]/.test(arg)) return `命令位置: ${argv0}`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -263,13 +320,22 @@ function matchDangerousCommand(command) {
   const cmd = String(command || '');
   const hit = SANDBOX_DENY_LIST.find((re) => re.test(cmd));
   if (hit) return hit;
+  // 删命令：命令位置 + 自己的开关/通配符（见 matchDangerousDeleteCommand 的说明）
+  const del = matchDangerousDeleteCommand(cmd);
+  if (del) return del;
   const word = commandWords(cmd).find((w) => DENY_COMMAND_WORDS.includes(w));
   return word ? `命令位置: ${word}` : null;
 }
 
-/** 会写盘的执行器（argv0 或命令里的动词）。用词是**命令语义**，不是用户意图。 */
+/**
+ * 会写盘的执行器（argv0 或命令里的动词）。用词是**命令语义**，不是用户意图。
+ *
+ * `rd` / `remove-item` 必须在这里：它们是 `rmdir` / `del` 的同义写法，漏一个就等于
+ * read-only 档对「递归删整棵目录」不问就放行（实测 `rd /s /q build` 与
+ * `powershell -Command "Remove-Item -Recurse -Force build"` 都是 allow）。
+ */
 const WRITE_COMMAND_RE =
-  /(^|[\s;&|(])(rm|rmdir|del|erase|mv|move|cp|copy|xcopy|robocopy|mkdir|md|touch|tee|chmod|chown|ln|truncate|dd|git\s+(add|commit|checkout|reset|clean|apply|stash|merge|rebase|pull)|npm\s+(i|install|ci|uninstall|update)|pnpm\s+(i|install|add|remove|update)|yarn\s+(add|install|remove)|pip3?\s+(install|uninstall)|cargo\s+(build|run|test|install|fix|fmt)|go\s+(build|install|run)|dotnet\s+(build|run|publish)|mvn\s|gradle\s|make\b|cmake\s|csc\b|tsc\b|eslint\b|prettier\b|jest\b|vitest\b|pytest\b|node\s+.*>|python3?\s+.*>)([\s;&|)]|$)/i;
+  /(^|[\s;&|(])(rm|rmdir|rd|del|erase|remove-item|mv|move|cp|copy|xcopy|robocopy|mkdir|md|touch|tee|chmod|chown|ln|truncate|dd|git\s+(add|commit|checkout|reset|clean|apply|stash|merge|rebase|pull)|npm\s+(i|install|ci|uninstall|update)|pnpm\s+(i|install|add|remove|update)|yarn\s+(add|install|remove)|pip3?\s+(install|uninstall)|cargo\s+(build|run|test|install|fix|fmt)|go\s+(build|install|run)|dotnet\s+(build|run|publish)|mvn\s|gradle\s|make\b|cmake\s|csc\b|tsc\b|eslint\b|prettier\b|jest\b|vitest\b|pytest\b|node\s+.*>|python3?\s+.*>)([\s;&|)]|$)/i;
 
 /**
  * 会改动磁盘的**中介**：跑别人的脚本 / 内联代码 / 解包 / 删除。
@@ -331,11 +397,20 @@ function matchSystemInstall(command) {
 const WRITE_REDIRECT_RE =
   /(?:\d?>>?)(?!&)|Out-File|Set-Content|Add-Content|New-Item|Tee-Object|Export-Csv/i;
 
+/**
+ * PowerShell 的写/删 cmdlet：它们**通常写在引号里**（`powershell -Command "Remove-Item …"`），
+ * 而 `WRITE_COMMAND_RE` 要求动词前面是空白/分隔符（`"` 不在其中），所以单独一条。
+ * 以前漏了它，read-only 档对 `Remove-Item -Recurse -Force build` 直接放行。
+ * 误判代价是「多问一次」，漏判代价是「只读档删掉整棵目录」。
+ */
+const PS_WRITE_CMDLET_RE = /\b(remove-item|clear-content|rename-item|move-item|copy-item)\b/i;
+
 /** 这条命令是否可能落盘（动词 / 中介 / 建归档 / 安装 / 解释器 / 重定向任一命中）。 */
 function commandMayWrite(cmd) {
   const s = String(cmd || '');
   return (
     WRITE_COMMAND_RE.test(s) ||
+    PS_WRITE_CMDLET_RE.test(s) ||
     WRITE_TOOL_RE.test(s) ||
     WRITE_ARCHIVE_RE.test(s) ||
     // 安装类（gem/composer/…）不在上面几张名单里，但它们一定往系统目录写

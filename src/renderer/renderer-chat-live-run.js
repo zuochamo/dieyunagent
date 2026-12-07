@@ -49,8 +49,33 @@ function resolveRunPlaceholder(sessionId, fallbackEl) {
   return fallbackEl?.isConnected ? fallbackEl : null;
 }
 
+/**
+ * 这次收尾到底属于**哪条 run**：返回「本会话当前登记的那条」当且仅当它就是 `ownerRunId`。
+ *
+ * 为什么需要：`sessionActiveRuns` 是「这条会话**当前**登记的一条 run」。同一会话里被新消息
+ * 顶掉的旧 run 收尾时，表里放的已经是新 run（Main 的单写者只保证不并发写账本，管不到
+ * Renderer 这张表）。不判归属就会把旧 run 的终态写到新 run 头上：`finished = true` 让新 run
+ * 之后整轮的 progress / 思考流 / trace 检查点全部不再刷新，终态正文与 trace 也落进新气泡。
+ *
+ * 缺省（`ownerRunId` 空）= 老调用方的语义「表里这条就是自己」；登记还没拿到 `runId` 时同理。
+ * @param {string} sessionId
+ * @param {string} [ownerRunId]
+ */
+function ownedLiveRun(sessionId, ownerRunId) {
+  const live = sessionActiveRuns.get(sessionId) || null;
+  if (!live || !ownerRunId || !live.runId) return live;
+  return String(live.runId) === String(ownerRunId) ? live : null;
+}
+
+/**
+ * 收尾一条助手气泡。
+ *
+ * `opts.ownerRunId`：这次收尾属于哪条 run（见 `ownedLiveRun`）。给了、而表里已经是别的 run 时，
+ * 只写**本轮的** `fallbackEl`，不碰 live 登记、不清别的 run 的 loading 气泡、不折叠别人的思考区
+ * —— 被顶掉 / 迟到的收尾不许改新 run 的状态。
+ */
 function finalizeAssistantBubble(sessionId, fallbackEl, opts) {
-  const { content, hitRoundLimit, error, stopped } = opts;
+  const { content, hitRoundLimit, error, stopped, ownerRunId } = opts;
   let trace = opts.trace || [];
   if (
     stopped &&
@@ -60,14 +85,22 @@ function finalizeAssistantBubble(sessionId, fallbackEl, opts) {
   ) {
     trace = [];
   }
-  const live = sessionActiveRuns.get(sessionId);
+  const live = ownedLiveRun(sessionId, ownerRunId);
+  /** 外面没有指定归属，或表里这条就是自己 → 允许改 live 与全局 UI */
+  const ownsLive = !ownerRunId || !!live;
   if (live) live.finished = true;
   if (stopped && !trace.length && live) {
     live.trace = [];
     if (typeof finishAgentPrepPhase === 'function') finishAgentPrepPhase(sessionId);
   }
 
-  const el = resolveRunPlaceholder(sessionId, fallbackEl);
+  // 自己这条（或老调用方没指定归属）：沿用既有的 live 优先解析。
+  // 不是自己这条：只用本条自己的气泡 —— live 优先的解析会拿到新 run 的气泡。
+  const el = ownsLive
+    ? resolveRunPlaceholder(sessionId, fallbackEl)
+    : fallbackEl?.isConnected
+      ? fallbackEl
+      : null;
   if (!el) return null;
   if (live) live.placeholderEl = el;
 
@@ -84,14 +117,16 @@ function finalizeAssistantBubble(sessionId, fallbackEl, opts) {
     undoTurnId: cp?.undoTurnId || null,
     checkpointRestore: !!cp
   });
-  removeStrayAssistantLoadingBubbles(el);
-  if (typeof collapseChatThinkingTraces === 'function') {
-    collapseChatThinkingTraces({
-      keepLoadingBubble: false,
-      exceptBubble: stopped && trace.length ? el : null
-    });
+  if (ownsLive) {
+    removeStrayAssistantLoadingBubbles(el);
+    if (typeof collapseChatThinkingTraces === 'function') {
+      collapseChatThinkingTraces({
+        keepLoadingBubble: false,
+        exceptBubble: stopped && trace.length ? el : null
+      });
+    }
+    scrollChatToBottom({ force: true });
   }
-  scrollChatToBottom({ force: true });
   return el;
 }
 

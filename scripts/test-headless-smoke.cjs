@@ -9,8 +9,8 @@
  * 2. `self-test` —— 真起 Gateway + dieyun-core，建会话、读历史、走工具桥列目录；
  * 3. 退出码约定（配置类错误 = 3，参数错误 = 2）。
  *
- * 没有 dieyun-core 产物时（CI 未跑 pack:dieyun-core）按「跳过」处理并返回 0，
- * 与 `scripts/test-agent-smoke.cjs` 对 core 相关项的处理口径一致。
+ * 没有 dieyun-core 产物时**默认失败**（见 `scripts/lib/test-skip.cjs`）：self-test 跳过
+ * 等于 headless 这条链路一次没验。确实没有产物时用 `DIEYUN_TEST_ALLOW_SKIP=1` 显式放过。
  */
 
 const { spawnSync } = require('child_process');
@@ -18,6 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
+const { skipOrFail } = require('./lib/test-skip.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const ENTRY = path.join(ROOT, 'src', 'headless', 'main.js');
@@ -52,8 +53,11 @@ function main() {
   console.log('[headless-smoke] help/未知参数 OK');
 
   if (!hasCore()) {
-    console.log('[headless-smoke] 跳过 self-test：未找到 dieyun-core（先跑 npm run pack:dieyun-core）');
-    return;
+    // 不静默通过：self-test 是 headless 唯一「真能起来」的证据，跳过 = 没验过。
+    skipOrFail(
+      '未找到 dieyun-core 产物，headless self-test（起 Gateway + core + 工具桥）无法运行',
+      'npm run pack:dieyun-core'
+    );
   }
 
   // 2) self-test：起 Gateway + core，跑一遍本地 RPC 与工具桥

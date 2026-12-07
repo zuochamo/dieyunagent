@@ -20,7 +20,8 @@ const {
   abortRun,
   abortSessionRuns,
   clearRunAbortController,
-  hasActiveRuns
+  hasActiveRuns,
+  claimSessionRun
 } = require('../../agent/run-cancel-registry');
 
 /** 压缩归档（旁路记录）的写入上限：它在发请求之前 await，不能让它拖住整轮。 */
@@ -92,6 +93,110 @@ function registerAgentRuntimeIpc(ctx) {
     killActiveShellChildren,
     clearToolHarnessSessionsForSession
   };
+
+  /**
+   * run 生命周期日志出口：**必须进 main.log**。
+   * `runRustAgentLoop` 的 stall 日志走 `setLoopRunnerLog`（Main 注入 electron-log），这里同理 ——
+   * 只有这一条通道，用户报「断了一半」时 `findstr run.end` 才拿得到答案（2026-12-07 问题单：
+   * 日志里只有 `agent.run.start`、没有任何结束记录，谁也判断不了「还在跑」还是「已死」）。
+   * headless / 单测里没有 electron-log：退回 console.warn，不影响主链路。
+   * @param {string} msg
+   */
+  function agentRunLog(msg) {
+    try {
+      require('electron-log').warn(msg);
+      return;
+    } catch {
+      // 非桌面环境（headless / 单测）：没有 electron-log
+    }
+    try {
+      console.warn(msg);
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * 新 run 夺到会话写入权后，等旧 run **真正收尾**（最多 `agent-limits.sessionSupersedeWaitMs`）。
+   *
+   * 只发 abort 不等收尾是不够的：旧 run 的收尾段（落撤回检查点、归档 trace、写会话目标判定）
+   * 仍会写一次账本，与新手交错 —— 那正是 2026-12-07 现场「回答说到一半断掉、又冒出无关内容」。
+   *
+   * @param {{ superseded: string[], settled: Promise<void> }} sessionRun
+   * @param {string|null} sessionId
+   * @param {string} label 新 run 的宿主侧标识（cancelToken）
+   */
+  async function waitForSupersededSessionRun(sessionRun, sessionId, label) {
+    if (!sessionRun || !sessionRun.superseded.length) return;
+    const { getAgentLimits } = require('../../agent/agent-limits');
+    const waitMs = Number(getAgentLimits(live.userData).sessionSupersedeWaitMs) || 8000;
+    const old = sessionRun.superseded.join(',');
+    agentRunLog(
+      `[dieyun:agent] run.superseded session=${sessionId} old=${old} new=${label} waitMs=${waitMs}`
+    );
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), waitMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+    const ok = await Promise.race([
+      sessionRun.settled.then(
+        () => true,
+        () => true
+      ),
+      timeout
+    ]);
+    if (timer) clearTimeout(timer);
+    if (!ok) {
+      agentRunLog(
+        `[dieyun:agent] run.supersede_timeout session=${sessionId} old=${old} new=${label} waitMs=${waitMs}`
+      );
+    }
+  }
+
+  /**
+   * 一条 run 的**停止语义**唯一实现：杀本会话的 shell 子进程 + 断 core 里在途的请求。
+   *
+   * 必须挂在 `abortController` 上（`signal.addEventListener('abort', …)`），因为两个来源都要它：
+   * 用户点停止（`*-cancel` handler）与**同会话新 run 顶掉旧 run**（`claimSessionRun` 的
+   * `prev.abort(reason)` —— 那条路只 abort controller，不会走 cancel handler）。
+   * 少挂一处，abort 就只落在一个没人监听的 signal 上：`host_exec` 的子进程继续写工作区，
+   * planner 在途的 `planner.run.*` 只能等超时（`settled` 打不满 `sessionSupersedeWaitMs`，
+   * 新 run 与旧 run 的在途子进程并发写同一份工作区）。
+   *
+   * @param {{ sessionId?: string|null, runId?: string|null, rustPlannerRunId?: string|null }} entry
+   * @param {{ killShell?: boolean }} [opts] `killShell:false` 用于「没有登记、只有 runId」的兜底：
+   *   那时 sessionId 未知，按会话杀子进程会波及别的会话。
+   * @returns {() => void}
+   */
+  function protocolAbortFor(entry, opts = {}) {
+    const killShell = opts.killShell !== false;
+    return () => {
+      if (killShell) {
+        try {
+          live.killActiveShellChildren({ sessionId: (entry && entry.sessionId) || null });
+        } catch {
+          // ignore
+        }
+      }
+      const rid = (entry && (entry.runId || entry.rustPlannerRunId)) || '';
+      if (rid) abortRun(rid);
+      else if (entry && entry.sessionId) abortSessionRuns(entry.sessionId);
+      if (live.coreBridge && typeof live.coreBridge.abortPending === 'function') {
+        try {
+          live.coreBridge.abortPending({ runId: rid || undefined, reason: '已停止' });
+        } catch {
+          // ignore
+        }
+      }
+      // planner 的在途 RPC 只有它自己的取消口（fire-and-forget：abort 是同步路径）
+      if (entry && entry.rustPlannerRunId && live.coreBridge && live.coreBridge.isReady()) {
+        void Promise.resolve(
+          live.coreBridge.invoke('planner.run.cancel', { runId: entry.rustPlannerRunId }, 10000)
+        ).catch(() => {});
+      }
+    };
+  }
 
   ipcMain.handle('agent:rust-loop-ping', async () => {
     if (!live.coreBridge || !live.coreBridge.isReady()) {
@@ -262,6 +367,26 @@ function registerAgentRuntimeIpc(ctx) {
       sessionId: payload.sessionId || null
     };
     rustLoopCancels.set(cancelToken, entry);
+    /**
+     * 停止入口 + 会话写入权，**都在第一个 await 之前**挂好：
+     * 1. `protocolAbort`（唯一实现 `protocolAbortFor`）早挂：run 刚开始就被顶掉时，
+     *    signal 得有人听（杀 shell 子进程、断 core 里在途的请求）；挂晚了那一下 abort
+     *    只落在一个没人监听的 signal 上。
+     * 2. `claimSessionRun`：同一会话任一时刻只允许一个 run 持有写入权（2026-12-07 P0）。
+     *    Renderer 的 `sessionActiveRuns` 只是 UI 镜像（冻结 / 丢事件 / 重载都会与真相分叉），
+     *    账本这一侧必须自己守 —— 新 run 到达时 abort 旧 run，并等它真正收尾。
+     */
+    abortController.signal.addEventListener('abort', protocolAbortFor(entry), { once: true });
+    const sessionRun = claimSessionRun(entry.sessionId, {
+      label: cancelToken,
+      abort: (reason) => {
+        try {
+          abortController.abort(reason);
+        } catch {
+          // ignore
+        }
+      }
+    });
     const rawSettings = live.loadModelSettings(live.userData);
     const apiConfig = payload.apiConfig || {};
     const baseUrl = apiConfig.baseUrl || rawSettings.baseUrl;
@@ -521,27 +646,8 @@ function registerAgentRuntimeIpc(ctx) {
           return loopResult;
         }
       });
-      const protocolAbort = () => {
-        try {
-          live.killActiveShellChildren({ sessionId: entry.sessionId || null });
-        } catch {
-          // ignore
-        }
-        const rid = entry.runId;
-        if (rid) abortRun(rid);
-        else if (entry.sessionId) abortSessionRuns(entry.sessionId);
-        if (live.coreBridge && typeof live.coreBridge.abortPending === 'function') {
-          try {
-            live.coreBridge.abortPending({
-              runId: rid || undefined,
-              reason: '已停止'
-            });
-          } catch {
-            // ignore
-          }
-        }
-      };
-      abortController.signal.addEventListener('abort', protocolAbort, { once: true });
+      // 新 run 已夺到会话写入权：等旧 run 真正收尾再开跑（「绝不并发写」的唯一保证）
+      await waitForSupersededSessionRun(sessionRun, entry.sessionId, cancelToken);
       // 本轮开始时刻：完成验收拿它给浏览器观察账本切时间窗（那份账本按会话累计、不自动清空）
       const turnStartedAt = Date.now();
       const result = await runRustAgentLoop({
@@ -557,6 +663,8 @@ function registerAgentRuntimeIpc(ctx) {
         browserVision: payload.browserVision === true,
         startParams,
         settings,
+        // 思考档位声明按路由查（同名模型在不同供应商各有一份，不能只按名字）
+        modelRoute: payload.modelRoute || undefined,
         userData: live.userData,
         contextTierId: ctx.contextTierId,
         useStream: payload.useStream !== false,
@@ -725,6 +833,13 @@ function registerAgentRuntimeIpc(ctx) {
       if (payload.sessionId) {
         live.clearToolHarnessSessionsForSession(payload.sessionId);
       }
+      // 会话写入权**在最后**才交还：上面这段（落撤回检查点 / 清 harness 会话）仍属于本 run 的
+      // 收尾，提前交还就等于让新 run 和自己的收尾并发跑。
+      try {
+        sessionRun.release();
+      } catch {
+        // ignore
+      }
     }
   });
 
@@ -785,23 +900,16 @@ function registerAgentRuntimeIpc(ctx) {
     const entry = token ? rustLoopCancels.get(token) : null;
     if (entry) {
       entry.aborted = true;
+      // abort 会触发挂在这个 controller 上的 `protocolAbortFor(entry)`：杀本会话子进程 +
+      // abortRun + abortPending —— 停止语义只有那一份实现。
       if (entry.abortController) entry.abortController.abort();
+    } else {
+      // 没有登记（进程重启后只剩 runId）：按同一份语义停，但**不**按会话杀子进程
+      // （sessionId 未知，杀了会波及别的会话）。
+      protocolAbortFor({ sessionId: null, runId: runId ? String(runId) : null }, { killShell: false })();
     }
-    try {
-      live.killActiveShellChildren({ sessionId: entry?.sessionId || null });
-    } catch {
-      // ignore
-    }
+    // 显式停止时等一次 core 侧的取消回包（与原来一致；abortPending 是尽力而为）
     const rid = runId || (entry && entry.runId);
-    if (rid) abortRun(rid);
-    else if (entry?.sessionId) abortSessionRuns(entry.sessionId);
-    if (live.coreBridge && typeof live.coreBridge.abortPending === 'function') {
-      try {
-        live.coreBridge.abortPending({ runId: rid || undefined, reason: '已停止' });
-      } catch {
-        // ignore
-      }
-    }
     if (rid && live.coreBridge && live.coreBridge.isReady()) {
       try {
         await live.coreBridge.invoke('agent.run.cancel', { runId: rid }, 10000);
@@ -855,41 +963,6 @@ function registerAgentRuntimeIpc(ctx) {
     }
   });
 
-  // 「这一轮要不要拆成多路并行」的一次性判定（planner 的前置路由）。
-  //
-  // 开关 `plannerMultiAgentEnabled` 只代表**允许**：这里问一次侧模型，要拆才由 Renderer 调
-  // `agent:planner-run`，否则这一轮照普通工具循环跑。判定放在 Main 是为了让 LLM 调用仍然只有
-  // `llm.complete` 一个出口（Renderer 不发请求），侧模型也从 Main 的 model-settings 读。
-  // 永不抛错：`routeTurnToPlanner` 自己就是「失败即不拆」。
-  ipcMain.handle('agent:planner-route', async (_evt, payload = {}) => {
-    const { routeTurnToPlanner } = require('../../agent/planner-router');
-    let settings = null;
-    try {
-      settings = typeof loadModelSettings === 'function' ? loadModelSettings(live.userData) : null;
-    } catch {
-      settings = null;
-    }
-    // 兜底：Renderer 正常会带上本轮的模型与端点；缺了就按磁盘 settings 补一份
-    // （判定只看「用户这一句里有几件事」，用什么模型判不影响结论；真配了侧模型仍优先用侧模型，
-    //  见 `resolvePlannerRouterConfig`）。
-    const passedConfig = payload.apiConfig && typeof payload.apiConfig === 'object' ? payload.apiConfig : {};
-    const apiConfig = String(passedConfig.baseUrl || '').trim()
-      ? passedConfig
-      : {
-          baseUrl: String((settings && (settings.baseUrl || settings.builtinBaseUrl)) || ''),
-          apiKey: String((settings && (settings.apiKey || settings.builtinApiKey)) || '')
-        };
-    const model = String(payload.model || (settings && settings.textModel) || '');
-    return routeTurnToPlanner({
-      userText: payload.userText || '',
-      workspacePath: payload.workspacePath || '',
-      model,
-      apiConfig,
-      settings,
-      coreBridge: live.coreBridge
-    });
-  });
-
   ipcMain.handle('agent:planner-run', async (evt, payload = {}) => {
     if (!live.coreBridge || !live.coreBridge.isReady()) {
       throw new Error('dieyun-core 未就绪');
@@ -933,6 +1006,23 @@ function registerAgentRuntimeIpc(ctx) {
       sessionId: payload.sessionId || null
     };
     plannerRunCancels.set(cancelToken, entry);
+    // 停止语义与对话轮**同一份**（`protocolAbortFor`）：被新 run 顶掉时 `claimSessionRun`
+    // 只 abort 这个 controller，不经过 `agent:planner-cancel` —— 没有这一行，
+    // planner 的 shell 子进程不会被杀、在途 `planner.run.*` 只能等超时。
+    abortController.signal.addEventListener('abort', protocolAbortFor(entry), { once: true });
+    // 计划模式与对话轮是**同一会话的同一个写者位置**：谁先来谁占，后到的顶掉前者
+    // （同一份 `claimSessionRun`，见 run-cancel-registry 的说明）。
+    const sessionRun = claimSessionRun(entry.sessionId, {
+      label: cancelToken,
+      abort: (reason) => {
+        try {
+          abortController.abort(reason);
+        } catch {
+          // ignore
+        }
+      }
+    });
+    await waitForSupersededSessionRun(sessionRun, entry.sessionId, cancelToken);
     // planner 的 `progress` 与主循环的 `llm_delta` 是同一类载荷（累计 trace + 正文），
     // 合批也走同一份实现（`agent/progress-flush.js`），不再各写一个定时器。
     const plannerProgressFlush = createProgressFlush({
@@ -989,6 +1079,11 @@ function registerAgentRuntimeIpc(ctx) {
         }
       });
       plannerFinishedOk = true;
+      // 拆解收手（计划里没有可并行的独立交付物）**不是一轮的产出**：Renderer 接着跑同一个
+      // 普通循环，交付、完成验收、记忆归纳都属于那一轮。这里什么都不做，只把事实带回去。
+      if (plannerResult && plannerResult.plannerFallback) {
+        return plannerResult;
+      }
       // 与对话轮共用同一份「事实收尾」：完成验收 / 独立 Reviewer / 会话目标判定不能因为
       // 换了引擎（改走 planner 并行）就整条消失。中止的那一轮不算完成，跳过。
       if (!plannerResult || !plannerResult.aborted) {
@@ -1054,6 +1149,12 @@ function registerAgentRuntimeIpc(ctx) {
       } catch {
         // ignore
       }
+      // 会话写入权最后交还（理由同对话轮：收尾段仍属于本 run）
+      try {
+        sessionRun.release();
+      } catch {
+        // ignore
+      }
     }
   });
 
@@ -1063,28 +1164,13 @@ function registerAgentRuntimeIpc(ctx) {
     const entry = token ? plannerRunCancels.get(token) : null;
     if (entry) {
       entry.aborted = true;
+      // abort 会触发挂在这个 controller 上的 `protocolAbortFor(entry)`：杀 shell 子进程 +
+      // abortRun + abortPending + planner.run.cancel —— 停止语义只有那一份实现。
       if (entry.abortController) entry.abortController.abort();
     }
-    try {
-      live.killActiveShellChildren({ sessionId: entry?.sessionId || null });
-    } catch {
-      // ignore
-    }
-    const rid = runId || (entry && entry.rustPlannerRunId);
-    if (rid) abortRun(rid);
-    if (live.coreBridge && typeof live.coreBridge.abortPending === 'function') {
-      try {
-        live.coreBridge.abortPending({ runId: rid || undefined, reason: '已停止' });
-      } catch {
-        // ignore
-      }
-    }
-    if (rid && live.coreBridge && live.coreBridge.isReady()) {
-      try {
-        await live.coreBridge.invoke('planner.run.cancel', { runId: rid }, 10000);
-      } catch {
-        // ignore
-      }
+    // 没有登记（例如进程刚重启、只有 runId）时也要按同一份语义停一次
+    if (!entry) {
+      protocolAbortFor({ sessionId: null, rustPlannerRunId: runId ? String(runId) : null }, { killShell: false })();
     }
     return { ok: true };
   });
