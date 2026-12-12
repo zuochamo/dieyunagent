@@ -156,12 +156,12 @@ function pickRoute(api, route) {
   api.renderComposerThinkingMenu();
 }
 
-test('声明「支持」的模型：控件显示、5 档、文案固定英文', () => {
+test('声明「支持」的模型：控件显示、5 档、文案固定英文小写', () => {
   const { api, els } = loadComposer();
   pickRoute(api, SUPPORTED_ROUTE);
 
   assert.equal(els.get('composer-think-wrap').hidden, false, '支持思考档位时必须显示控件');
-  assert.equal(els.get('composer-think-trigger-label').textContent, 'Default');
+  assert.equal(els.get('composer-think-trigger-label').textContent, 'default');
 
   const menu = els.get('composer-think-menu');
   assert.equal(menu.children.length, thinking.THINKING_LEVELS.length);
@@ -169,10 +169,10 @@ test('声明「支持」的模型：控件显示、5 档、文案固定英文', 
     menu.children.map((btn) => btn.dataset.level),
     thinking.THINKING_LEVEL_IDS
   );
-  // 菜单项只有档位名（用户定的口径：不带「Thinking ·」前缀，也不带上行拼写）
+  // 菜单项只有档位名（用户定的口径：不带「Thinking ·」前缀，也不带上行拼写），首字母全小写
   assert.deepEqual(
     menu.children.map((btn) => btn.textContent),
-    ['Default', 'Off', 'Low', 'Medium', 'High']
+    ['default', 'off', 'low', 'medium', 'high']
   );
   for (const item of menu.children) {
     assert.equal(/[\u4e00-\u9fff]/.test(item.textContent), false, `不该出现中文：${item.textContent}`);
@@ -198,8 +198,8 @@ test('档位按会话保存；换模型不会把它打回默认', () => {
   const { api, els, storage } = loadComposer();
   api.saveComposerModelPick({ autoMode: false, selection: SUPPORTED_ROUTE, thinking: 'high' }, 'sid-1');
   assert.equal(api.composerModelState.pick.thinking, 'high');
-  assert.equal(els.get('composer-think-trigger-label').textContent, 'High');
-  assert.equal(els.get('composer-think-trigger').title, 'Thinking level: High (sends reasoning_effort=high)');
+  assert.equal(els.get('composer-think-trigger-label').textContent, 'high');
+  assert.equal(els.get('composer-think-trigger').title, 'Thinking level: high (sends reasoning_effort=high)');
 
   // 只交代 selection：合并后档位仍在（以前这种调用会整体覆盖 pick）
   api.saveComposerModelPick({ autoMode: false, selection: UNSUPPORTED_ROUTE }, 'sid-1');

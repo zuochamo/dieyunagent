@@ -123,7 +123,7 @@ function thinkingLevelsForMenu() {
 function thinkingLevelLabelOf(id) {
   const api = thinkingEffortApi();
   if (api && typeof api.thinkingEffortLabel === 'function') return api.thinkingEffortLabel(id);
-  return 'Default';
+  return 'default';
 }
 
 /** 档位 id → 上行拼写（'' = 不发字段）。 */
@@ -144,13 +144,13 @@ function updateComposerThinkingTriggerLabel() {
   const level = normalizeThinkingLevelValue(composerModelState.pick.thinking);
   const answer = thinkingEffortValueOf(level);
   const levelLabel = thinkingLevelLabelOf(level);
-  // 控件上只显示档位名（Default / Off / Low / Medium / High）：
+  // 控件上只显示档位名（default / off / low / medium / high，全小写）：
   // "这是思考档位" 由 title 与菜单说明，不占那一行的宽度
   labelEl.textContent = levelLabel;
   if (trigger) {
     trigger.title = answer
       ? `Thinking level: ${levelLabel} (sends reasoning_effort=${answer})`
-      : 'Thinking level (reasoning_effort): Default sends nothing — the model decides';
+      : 'Thinking level (reasoning_effort): default sends nothing — the model decides';
   }
 }
 
@@ -167,7 +167,7 @@ function renderComposerThinkingMenu() {
     btn.setAttribute('role', 'option');
     btn.setAttribute('aria-selected', level.id === current ? 'true' : 'false');
     const levelLabel = thinkingLevelLabelOf(level.id);
-    // 菜单只列档位名（Default / Off / Low / Medium / High）：上行拼写（`none` / `low` …）
+    // 菜单只列档位名（default / off / low / medium / high，全小写）：上行拼写（`none` / `low` …）
     // 是协议细节，用户选档时不需要读它；要解释看控件的 title。
     btn.textContent = levelLabel;
     btn.addEventListener('click', () => {

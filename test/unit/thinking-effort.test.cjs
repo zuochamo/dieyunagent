@@ -42,9 +42,9 @@ test('档位 → 上行拼写（空串 = 不发送）', () => {
   assert.equal(thinking.thinkingEffortValue('medium'), 'medium');
   assert.equal(thinking.thinkingEffortValue('high'), 'high');
   assert.equal(thinking.thinkingEffortValue('bogus'), '');
-  // 文案固定英文、不进 i18n：这组名字是 `reasoning_effort` 的协议词汇
-  assert.equal(thinking.thinkingEffortLabel('medium'), 'Medium');
-  assert.equal(thinking.thinkingEffortLabel('default'), 'Default');
+  // 文案固定英文（全小写）、不进 i18n：这组名字是 `reasoning_effort` 的协议词汇
+  assert.equal(thinking.thinkingEffortLabel('medium'), 'medium');
+  assert.equal(thinking.thinkingEffortLabel('default'), 'default');
 });
 
 test('内核出站投影的字段名与这里一致（跨语言同一份知识）', () => {

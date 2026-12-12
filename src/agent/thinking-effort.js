@@ -11,7 +11,7 @@
  *
  * 口径（2026-12-07 实测，叠云路由 `deepseek-flash`，OpenAI 兼容 `/v1/chat/completions`）：
  *   - `reasoning_effort: none`  → `reasoning_tokens` 0（真的不思考，也更便宜）；
- *   - `low / medium / high`     → 正常思考，token 数随档位变；
+ *   - `low / medium / high`     → 正常思考，token 数随档位变（界面上显示的档位名同为小写）；
  *   - 不认识的取值不会 400（被上游当默认），但我们**只发自己列举过的值**。
  *
  * 默认档 `default` = **不发送该字段** = 与改造前完全一致（上游用它自己的默认思考）。
@@ -32,17 +32,18 @@ const THINKING_LEVEL_DEFAULT = 'default';
 /**
  * 可选档位（数组顺序即 UI 顺序）。
  *
- * `label` 是**固定英文**、不跟界面语言走：这组名字是协议词汇（`reasoning_effort` 的取值），
- * 和模型 id / `Auto` 同类 —— 中文界面里也不需要翻译，翻译了反而和上游文档对不上。
+ * `label` 是**固定英文、全小写**、不跟界面语言走：这组名字是协议词汇
+ * （`reasoning_effort` 的取值），和模型 id / `Auto` 同类 —— 中文界面里也不需要翻译，
+ * 翻译了反而和上游文档对不上。
  * `value` 是上行拼写；'' = 不发该字段。
  * @type {ReadonlyArray<{ id: string, label: string, value: string }>}
  */
 const THINKING_LEVELS = Object.freeze([
-  Object.freeze({ id: THINKING_LEVEL_DEFAULT, label: 'Default', value: '' }),
-  Object.freeze({ id: 'none', label: 'Off', value: 'none' }),
-  Object.freeze({ id: 'low', label: 'Low', value: 'low' }),
-  Object.freeze({ id: 'medium', label: 'Medium', value: 'medium' }),
-  Object.freeze({ id: 'high', label: 'High', value: 'high' })
+  Object.freeze({ id: THINKING_LEVEL_DEFAULT, label: 'default', value: '' }),
+  Object.freeze({ id: 'none', label: 'off', value: 'none' }),
+  Object.freeze({ id: 'low', label: 'low', value: 'low' }),
+  Object.freeze({ id: 'medium', label: 'medium', value: 'medium' }),
+  Object.freeze({ id: 'high', label: 'high', value: 'high' })
 ]);
 
 const THINKING_LEVEL_IDS = Object.freeze(THINKING_LEVELS.map((level) => level.id));
@@ -181,7 +182,7 @@ function thinkingEffortValue(value) {
 }
 
 /**
- * 档位 id → 菜单文案（默认 / 关 / 低 / 中 / 高）。
+ * 档位 id → 菜单文案（`default` / `off` / `low` / `medium` / `high`，全小写）。
  * @param {unknown} value
  * @returns {string}
  */
