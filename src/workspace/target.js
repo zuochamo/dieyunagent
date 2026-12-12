@@ -220,6 +220,27 @@ function sshTargetKey(target) {
   return `${ea.username}@${ea.host}:${ea.port}`;
 }
 
+/**
+ * `sshTargetKey` 的反函数：端点 key（`user@host:port`）→ 最小 ssh 目标。
+ *
+ * 存在理由只有一个：连接池按**端点**存连接，而远端 Agent 槽位手里只有这个 key；
+ * 「运行期开通道用哪条连接」必须能拿回端点当前那条活连接
+ * （见 `ssh/remote-gateway-pool` 的 `resolveSshManager` 与
+ * `ssh/remote-gateway-manager` 的 `currentSshManager`）。
+ * 不要拿它当路径解析的输入 —— 这里的 `remotePath` 只为了能过池子的端点键。
+ */
+function sshTargetFromKey(key) {
+  const raw = String(key || '').trim();
+  const at = raw.lastIndexOf('@');
+  const colon = raw.lastIndexOf(':');
+  if (at <= 0 || colon <= at + 1) return null;
+  const username = raw.slice(0, at);
+  const host = raw.slice(at + 1, colon);
+  const port = Number(raw.slice(colon + 1)) || 22;
+  if (!username || !host) return null;
+  return { kind: 'ssh', host, port, username, remotePath: '/' };
+}
+
 function sshGatewayKey(target) {
   const tk = sshTargetKey(target);
   if (!tk) return '';
@@ -238,6 +259,7 @@ module.exports = {
   projectWorkspacePath,
   isSameSshTarget,
   sshTargetKey,
+  sshTargetFromKey,
   sshGatewayKey,
   isRemoteWorkspacePath,
   isForeignPosixPath

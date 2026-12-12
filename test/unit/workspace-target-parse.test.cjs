@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert');
-const { parseWorkspaceInput, targetFromDisk } = require('../../src/workspace/target');
+const { parseWorkspaceInput, targetFromDisk, sshTargetKey, sshTargetFromKey } = require('../../src/workspace/target');
 
 /**
  * 工作空间字符串的解析边界。
@@ -88,5 +88,34 @@ describe('targetFromDisk — 被写坏的本地条目', () => {
     });
     assert.equal(t && t.kind, 'ssh');
     assert.equal(t.remotePath, '/run/media/dieyunx/dieyunserver/dieyuntools');
+  });
+});
+
+/**
+ * 端点 key 的**反函数**：远端 Agent 槽位手里只有 `user@host:port`，
+ * 而「运行期开通道用哪条连接」要拿回该端点当前那条活连接（见 `remote-gateway-pool`）。
+ */
+describe('sshTargetFromKey — 端点 key 的反函数', () => {
+  it('与 sshTargetKey 往返一致（含端口、含 . 的主机名）', () => {
+    const targets = [
+      { kind: 'ssh', host: '192.168.31.62', port: 22, username: 'dieyunx', remotePath: '/srv/a' },
+      { kind: 'ssh', host: 'build.example.internal', port: 2222, username: 'dev', remotePath: '/' }
+    ];
+    for (const t of targets) {
+      const back = sshTargetFromKey(sshTargetKey(t));
+      assert.ok(back, `应能解析回来: ${sshTargetKey(t)}`);
+      assert.equal(back.kind, 'ssh');
+      assert.equal(back.host, t.host);
+      assert.equal(back.port, t.port);
+      assert.equal(back.username, t.username);
+      assert.equal(back.remotePath, '/', 'remotePath 只为过池子的端点键，不参与路径解析');
+    }
+  });
+
+  it('坏 key → null（不许编一个端点去打别人的连接）', () => {
+    assert.equal(sshTargetFromKey(''), null);
+    assert.equal(sshTargetFromKey('dieyunx@192.168.31.62'), null, '缺端口分隔符');
+    assert.equal(sshTargetFromKey('@192.168.31.62:22'), null, '缺用户名');
+    assert.equal(sshTargetFromKey('dieyunx@:22'), null, '缺主机');
   });
 });

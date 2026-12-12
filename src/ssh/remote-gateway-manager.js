@@ -239,10 +239,37 @@ async function readRemoteMarkerState(sshManager, remoteMarker) {
 }
 
 /**
- * @param {{ log?: (msg: string) => void }} opts
+ * 运行期「开通道 / 探活用哪条 SSH 连接」的**唯一判定**。
+ *
+ * 连接是端点级资源，只有 SSH 连接池知道它现在是哪一条；槽位在 ensure 时记下的
+ * `lastSshManager` 只是一份快照 —— 断开重连、闲置回收都会换掉端点上的连接对象，槽位不会跟着更新。
+ * 以前 `openAgentChannel` 直接读快照，于是「界面显示 SSH 已连接、`host_exec` 跑得通」与
+ * 「文件区/远端索引一直报 SSH 会话未就绪」可以同时成立（2026-12-11 现场：三个会话全坏，
+ * 而同一秒的远程命令正常）。注入点由池子给（它知道 targetKey）；没注入时（单测 / 老装配）
+ * 才回落到快照。
+ *
+ * @param {(() => any) | null | undefined} resolveSshManager 现问端点连接的注入点
+ * @param {any} snapshot 建槽时记下的那条连接
+ * @returns {any} 可用的 sshManager；null = 这条端点现在确实没有活连接
+ */
+function resolveChannelSshManager(resolveSshManager, snapshot) {
+  if (typeof resolveSshManager === 'function') {
+    try {
+      return resolveSshManager() || null;
+    } catch {
+      return null;
+    }
+  }
+  return snapshot || null;
+}
+
+/**
+ * @param {{ log?: (msg: string) => void, resolveSshManager?: () => any }} opts
  */
 function createRemoteGatewayManager(opts = {}) {
   const log = opts.log || (() => {});
+  /** 运行期开通道 / 探活 / 收尾要用的连接：现问端点（唯一来源），见 resolveChannelSshManager */
+  const resolveSshManager = typeof opts.resolveSshManager === 'function' ? opts.resolveSshManager : null;
   let remoteWorkspace = '';
   /** 当前生效的远端 socket 绝对路径；空字符串表示还没有可用 daemon */
   let socketPath = '';
@@ -261,7 +288,11 @@ function createRemoteGatewayManager(opts = {}) {
    * 已经起出来的进程/隧道 —— 这是「stop 期间照旧部署」和「旧结果覆盖新状态」两个洞的共用闸门。
    */
   let epoch = 0;
-  /** @type {ReturnType<import('./session-manager').createSshSessionManager> | null} */
+  /**
+   * 建槽那一刻用的连接 —— **只是历史记录**（「这份部署是怎么起来的」），
+   * 不再作为「现在用哪条连接」的答案：那个答案只能现问端点（见 currentSshManager）。
+   * @type {ReturnType<import('./session-manager').createSshSessionManager> | null}
+   */
   let lastSshManager = null;
   /** @type {string} */
   let runtimeSource = '';
@@ -271,6 +302,8 @@ function createRemoteGatewayManager(opts = {}) {
   let lastErrorCode = '';
   let lastErrorAt = 0;
   let lastOkAt = 0;
+  /** 「端点没有活连接」这件事只记一次日志（见 getInfo） */
+  let noConnectionLogged = false;
 
   /** 清空「当前生效」的全部状态（不留半真半假的 socketPath） */
   function markInactive() {
@@ -288,22 +321,34 @@ function createRemoteGatewayManager(opts = {}) {
   }
 
   /**
+   * 「现在用哪条 SSH 连接」——开通道、探活、收尾都读它，别再读快照。
+   * 端点换了连接对象（断开重连 / 闲置回收）时，这里拿到的才是活着的那条；
+   * 拿不到就是端点确实没连接，此时通道真的打不开（不再硬拿一条死连接去敲）。
+   */
+  function currentSshManager() {
+    return resolveChannelSshManager(resolveSshManager, lastSshManager);
+  }
+
+  /**
    * 复用的前置条件：SSH 还连着，且**从这条 SSH 连接**能开出一条到远端 socket 的通道。
    * 这是唯一可信的活体证据 —— `active` 布尔在 daemon 被杀之后仍然是 true。
    */
   async function isAliveNow() {
     if (!active || !socketPath) return false;
+    const mgr = currentSshManager();
+    if (!mgr) return false;
     try {
-      if (lastSshManager && !lastSshManager.status().connected) return false;
+      if (!mgr.status().connected) return false;
     } catch {
       return false;
     }
-    return probeAgentSocket(lastSshManager, socketPath);
+    return probeAgentSocket(mgr, socketPath);
   }
 
   async function stop(sshManager, opts = {}) {
     const killRemote = opts.killRemote !== false;
-    const sm = sshManager || lastSshManager;
+    // 收尾也要用当前连接：快照那条可能早就断了，会导致远端 daemon 变孤儿
+    const sm = sshManager || currentSshManager();
     // 先作废在途部署：它们各自的 catch 会杀掉自己起的 daemon
     epoch += 1;
     const sock = socketPath;
@@ -322,11 +367,22 @@ function createRemoteGatewayManager(opts = {}) {
 
   /**
    * 给 `RemoteAgentClient` 的信息：不再有 url/token，改为「怎么开一条到 socket 的通道」。
-   * `openChannel` 每次调用都重新取当前 SSH client —— 断线重连后 client 是新对象，
-   * 闭包里若捕获旧 client，重连后所有 RPC 都会拿一个已销毁的连接。
+   * `openChannel` 每次调用都重新取**当前** SSH client（`currentSshManager`）—— 断线重连后
+   * client 是新对象，闭包里若捕获旧 client，重连后所有 RPC 都会拿一个已销毁的连接。
    */
   function getInfo() {
     if (!active || !socketPath) return null;
+    // 端点现在没有活连接 = 这条通道真的打不开：交 null，调用方按 SFTP 兜底把活干完，
+    // 而不是把「SSH 会话未就绪」甩给用户（那个错除了重建槽位没有出路）。
+    if (resolveSshManager && !currentSshManager()) {
+      // 只在状态翻转时记一行：这里每轮 RPC / 界面轮询都会问一次，别变成日志噪声
+      if (!noConnectionLogged) {
+        noConnectionLogged = true;
+        log('远端 Agent 通道暂不可用（端点上没有活着的 SSH 连接），先按 SFTP 兜底');
+      }
+      return null;
+    }
+    noConnectionLogged = false;
     const activeSocket = socketPath;
     return {
       // key 必须带上 workspace：同一个 socket 上「一条连接 = 一个 workspace」，
@@ -348,9 +404,10 @@ function createRemoteGatewayManager(opts = {}) {
    */
   function openAgentChannel(activeSocket) {
     return new Promise((resolve, reject) => {
+      const mgr = currentSshManager();
       let client = null;
       try {
-        client = lastSshManager && typeof lastSshManager.getClient === 'function' ? lastSshManager.getClient() : null;
+        client = mgr && typeof mgr.getClient === 'function' ? mgr.getClient() : null;
       } catch {
         client = null;
       }
@@ -1091,6 +1148,10 @@ async function uploadViaExecPipe(sshManager, localPath, remotePath, totalBytes, 
 
     const run = (async () => {
       const sshManager = ctx.sshManager;
+      /**
+       * 这次部署用的连接记一份（收尾/排障时说明「这份部署是怎么起来的」）。
+       * **它不是运行期开通道的依据** —— 那个只能现问端点（见 currentSshManager）。
+       */
       lastSshManager = sshManager;
       const packRoot = ctx.packRoot;
       const version = String(ctx.appVersion || 'dev');
@@ -1255,6 +1316,8 @@ function wireInfo(info) {
 module.exports = {
   createRemoteGatewayManager,
   wireInfo,
+  // 「运行期用哪条 SSH 连接」的唯一判定（导出只为单测锁口径）
+  resolveChannelSshManager,
   // 路径的单一来源（IPC / 单测都走这里，别再各自拼 `current/agent.log`）
   remoteLogDir,
   remoteLogPathFor,

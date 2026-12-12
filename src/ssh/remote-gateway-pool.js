@@ -8,13 +8,33 @@ const { sshGatewayKey, sshTargetKey, normalizeRemotePath } = require('../workspa
  * 也不再需要端口分配：同主机的多个槽位探测到已有 daemon 就直接复用，
  * workspace 由每条 WS 连接的 `hello{workspace}` 决定。
  *
- * @param {{ log?: (msg: string) => void, createManager?: typeof createRemoteGatewayManager }} opts
+ * @param {{
+ *   log?: (msg: string) => void,
+ *   createManager?: typeof createRemoteGatewayManager,
+ *   resolveSshManager?: (targetKey: string) => object | null
+ * }} opts
  */
 function createRemoteGatewayPool(opts = {}) {
   const log = opts.log || (() => {});
-  // 单测注入点：不必真起 SSH / 部署包就能验「声明根」的派发
-  const newManager =
-    typeof opts.createManager === 'function' ? opts.createManager : createRemoteGatewayManager;
+  /**
+   * 「这条端点现在用哪条 SSH 连接」——由装配层（`main/workspace-remote-runtime`）注入，
+   * 实现就是 SSH 连接池的 `getConnectedManager`。槽位不许自己存连接快照：断开重连 /
+   * 闲置回收都会把端点的连接对象换掉，槽位留的那份会变成死连接
+   * （2026-12-11 现场：SSH 显示已连接、host_exec 正常，文件区却永远「SSH 会话未就绪」）。
+   */
+  const resolveSshManagerForEndpoint =
+    typeof opts.resolveSshManager === 'function' ? opts.resolveSshManager : null;
+
+  /** 建槽：单测注入 `createManager`；否则真 manager，并把「端点 → 当前连接」的现问权绑上 key */
+  function newManagerForSlot(targetKey) {
+    if (typeof opts.createManager === 'function') return opts.createManager(targetKey);
+    return createRemoteGatewayManager({
+      log,
+      resolveSshManager: resolveSshManagerForEndpoint
+        ? () => resolveSshManagerForEndpoint(targetKey)
+        : undefined
+    });
+  }
   /** @type {Map<string, { manager: ReturnType<createRemoteGatewayManager>, targetKey: string, refCount: number }>} */
   const entries = new Map();
 
@@ -91,7 +111,7 @@ function createRemoteGatewayPool(opts = {}) {
     let entry = entries.get(gKey);
     if (!entry) {
       entry = {
-        manager: newManager({ log }),
+        manager: newManagerForSlot(tKey),
         targetKey: tKey,
         refCount: 0
       };

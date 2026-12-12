@@ -9,6 +9,7 @@ const { createPortForwardManager } = require('../ssh/port-forward-manager');
 const { createSshConnectionPool } = require('../ssh/connection-pool');
 const { createRemoteGatewayPool } = require('../ssh/remote-gateway-pool');
 const { createSessionRemoteTransport } = require('../session/session-remote-transport');
+const { sshTargetFromKey } = require('../workspace/target');
 const { invalidateRemoteAgentClient } = require('../gateway/remote-agent-client');
 const { inspectRemotePack, REMOTE_PACK_NODE_REL } = require('../remote/remote-pack-layout');
 
@@ -85,10 +86,13 @@ function bootWorkspaceRemoteRuntime(deps) {
     LocalGateway
   } = deps;
 
-  const remoteGatewayPool = createRemoteGatewayPool({ log: (m) => log.info(m) });
-  const portForwardManager = createPortForwardManager({ log: (m) => log.info(m) });
-  logRemoteGatewayPack(remoteGatewayRuntime, log);
-
+  /**
+   * 建池顺序：先 SSH 连接池，再远端 Gateway 池 —— 后者运行期开通道时要向它要
+   * 「这条端点现在那条活连接」（槽位里的连接快照会在断开重连 / 回收后失效，
+   * 见 `remote-gateway-manager#resolveChannelSshManager`）。
+   * @type {ReturnType<typeof createRemoteGatewayPool> | null}
+   */
+  let remoteGatewayPool = null;
   const sshConnectionPool = createSshConnectionPool({
     userDataPath,
     maxConnections: 8,
@@ -97,10 +101,21 @@ function bootWorkspaceRemoteRuntime(deps) {
       const hostKey = endpointKeyFromScope(scopeKey);
       const terminalPool = getTerminalPool && getTerminalPool();
       if (terminalPool) terminalPool.killForRemoteEndpoint(hostKey, 'ssh');
+      // 这个回调只在连接断开时跑（此时池子早已建好）；拿不到池子时按全局失效处理
       invalidateRemoteAgentsForScope(remoteGatewayPool, scopeKey, invalidateRemoteAgentClient);
       sshReconnect.scheduleSshAutoReconnect('connection_closed');
     }
   });
+  remoteGatewayPool = createRemoteGatewayPool({
+    log: (m) => log.info(m),
+    // 端点 key → 该端点当前活着的连接（端点级资源的唯一来源）
+    resolveSshManager: (targetKey) => {
+      const target = sshTargetFromKey(targetKey);
+      return target ? sshConnectionPool.getConnectedManager(target) : null;
+    }
+  });
+  const portForwardManager = createPortForwardManager({ log: (m) => log.info(m) });
+  logRemoteGatewayPack(remoteGatewayRuntime, log);
 
   const sshCredentialsStore = createSshCredentialsStore({ safeStorage, userDataPath });
   /** @type {ReturnType<typeof createSessionRemoteTransport> | null} */
