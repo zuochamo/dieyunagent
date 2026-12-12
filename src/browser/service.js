@@ -72,7 +72,12 @@ function createBrowserService(deps) {
   const journals = createJournalScope({
     resolveDefaultSessionId: () => sessionScope.getActiveViewSessionId()
   });
-  const viewCtrl = createBrowserViewController({ ...deps, journals });
+  const viewCtrl = createBrowserViewController({
+    ...deps,
+    journals,
+    // 状态出口的装饰点（唯一）：标签条必须显示「真正执行的那个引擎」的标签，见 decorateState
+    decorateState: (payload) => decorateState(payload)
+  });
   const pwRunner = createPlaywrightRunner({ log, journals });
   let playwrightHeaded = false;
 
@@ -684,7 +689,64 @@ function createBrowserService(deps) {
   }
 
   async function tabs(args = {}) {
-    return dispatch('tabs', args);
+    const action = String(args.action || 'list').toLowerCase();
+    const target = targetFor(args);
+    const result = await dispatch('tabs', args);
+    // 标签变了，显示器必须跟着执行者走：否则「关掉一个标签，面板里那块画面还在播」——
+    // 用户眼里就是点了没反应（镜像自己的 tabEntries 与执行者的 page 表是两份账，见 decorateState）。
+    const mutating = action === 'close' || action === 'switch' || action === 'new' || action === 'open';
+    if (mutating && target.engine === ENGINE_PLAYWRIGHT && result && result.ok !== false) {
+      await syncMirrorToExecutor(args.sessionId);
+    }
+    return result;
+  }
+
+  /**
+   * 状态流出口的装饰点：把「执行者的标签表」写进 browser:state。
+   *
+   * 口径：面板里能点的标签 = 此刻真正在执行的那个引擎的标签。
+   *   - 归属 BrowserView：payload 本来就是它自己的账，原样返回；
+   *   - 归属 Playwright：BrowserView 只是显示器（mirrorToView），它的 tabEntries 换成 Playwright 的
+   *     page 表，engine 一并改成 playwright（界面据此显示 Playwright 徽标，不再假装是内嵌视图）；
+   *   - 执行者已经没有页：原样返回（此时屏幕上剩下的只有那块镜像画面，标签条显示它才是对的）。
+   */
+  async function decorateState(payload) {
+    const sessionId = sessionScope.resolveEffectiveSessionId(undefined);
+    const target = resolveTarget({
+      requested: undefined,
+      sessionId,
+      ownerEngine: ownerEngine(sessionId),
+      isBackgroundSession: !!(sessionId && sessionScope.isBackgroundSession(sessionId))
+    });
+    if (target.engine !== ENGINE_PLAYWRIGHT) return payload;
+    let pw = null;
+    try {
+      pw = await pwRunner.listTabs({ sessionId });
+    } catch {
+      return payload;
+    }
+    if (!pw || !Array.isArray(pw.tabs) || pw.tabs.length === 0) return payload;
+    return { ...payload, engine: ENGINE_PLAYWRIGHT, tabs: pw.tabs, activeTabId: pw.activeTabId };
+  }
+
+  /** 显示器（BrowserView）永远显示「执行者的当前页」；执行者没有页了就把显示器关掉，不留残影。 */
+  async function syncMirrorToExecutor(sessionId) {
+    let pw = null;
+    try {
+      pw = await pwRunner.listTabs({ sessionId });
+    } catch {
+      pw = null;
+    }
+    const active = pw && Array.isArray(pw.tabs) ? pw.tabs.find((t) => t.active) : null;
+    if (active && active.url) {
+      try {
+        await viewCtrl.navigate(active.url, { waitUntil: 'domcontentloaded', timeoutMs: 15000 });
+        return;
+      } catch (e) {
+        log('browser mirror resync: ' + (e && e.message ? e.message : e));
+      }
+    }
+    viewCtrl.close();
   }
 
   async function downloads(args = {}) {

@@ -461,8 +461,12 @@ function createBrowserViewController(deps) {
     try {
       // 标签表随状态流下发：UI 的标签条与 browser_tabs 工具读的是同一份 tabEntries，
       // 不再需要额外 IPC（前端只消费 browser:state 就能画出标签并保持同步）。
+      //
+      // 但这只对「执行者 = BrowserView」成立：归属是 Playwright 时，本视图只是它的显示器（见
+      // service.mirrorToView），tabEntries 是镜像自己的账，不是用户点的那份标签表。所以这里是
+      // 唯一的状态出口，由 service 的 decorateState 在发出前把 tabs/activeTabId/engine 换成执行者的。
       const tabState = tabListResult();
-      win.webContents.send('browser:state', {
+      const payload = {
         url: currentUrl,
         title: currentTitle,
         loading,
@@ -475,7 +479,17 @@ function createBrowserViewController(deps) {
         viewport: viewportOverride,
         activeTabId: tabState.activeTabId,
         tabs: tabState.tabs
-      });
+      };
+      const decorated = typeof deps.decorateState === 'function' ? deps.decorateState(payload) : payload;
+      const send = (out) => {
+        try {
+          if (!win.isDestroyed()) win.webContents.send('browser:state', out || payload);
+        } catch {
+          // ignore
+        }
+      };
+      if (decorated && typeof decorated.then === 'function') decorated.then(send, () => send(payload));
+      else send(decorated);
     } catch {
       // ignore
     }

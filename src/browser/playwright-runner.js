@@ -1424,49 +1424,101 @@ function createPlaywrightRunner(deps = {}) {
     };
   }
 
-  async function tabs(args = {}) {
-    const key = resolveSessionKey(args);
-    const p = await ensurePage(args);
+  /** 该会话记着的当前页（无副作用：不启动浏览器、不建页）。 */
+  function currentPageOf(key) {
     const entry = sessions.get(key);
-    const context = entry?.context || null;
-    let page = p;
-    const action = String(args.action || 'list').toLowerCase();
-    if ((action === 'new' || action === 'open') && args.url && context) {
-      page = await context.newPage();
-      await applyViewportToPage(page);
-      attachPageEvents(page);
-      if (entry) entry.page = page;
-      await page.goto(assertBrowserLoadUrl(args.url), {
-        waitUntil: args.waitUntil || 'load',
-        timeout: Number(args.timeoutMs) || 60000
-      });
-    } else if (action === 'switch' && args.tabId && context) {
-      const pages = context.pages();
-      const idx = Number(String(args.tabId).replace(/^tab-/, ''));
-      if (Number.isInteger(idx) && pages[idx]) {
-        page = pages[idx];
-        if (entry) entry.page = page;
-        await page.bringToFront().catch(() => {});
-      }
-    } else if (action === 'close') {
-      await p.close().catch(() => {});
-      const pages = context ? context.pages().filter((x) => !x.isClosed()) : [];
-      page = pages[0] || null;
-      if (entry) entry.page = page;
+    return entry && entry.page && !entry.page.isClosed() ? entry.page : null;
+  }
+
+  /** 该会话上下文里还活着的页（context 正在关时按「没有页」处理）。 */
+  function livePagesOf(key) {
+    const context = sessions.get(key)?.context || null;
+    if (!context) return [];
+    try {
+      return context.pages().filter((p) => !p.isClosed());
+    } catch {
+      return [];
     }
-    const pages = context ? context.pages().filter((x) => !x.isClosed()) : page ? [page] : [];
+  }
+
+  /**
+   * 只读标签表：UI 标签条与状态流的唯一入口。
+   *
+   * 与 `tabs()` 分开的原因：`tabs()` 先 ensurePage，为「列一次标签」把 headless 浏览器拉起来是副作用，
+   * 还会刷新会话 lastUsedAt，让空闲回收永远不生效。
+   * active 取会话记的当前页；它已被关掉时退回最后一页（与 close 之后的落点一致）。
+   */
+  async function listTabs(args = {}) {
+    const key = resolveSessionKey(args);
+    const pages = livePagesOf(key);
+    const current = currentPageOf(key) || pages[pages.length - 1] || null;
     return {
       ok: true,
       engine: 'playwright',
-      activeTabId: page ? `tab-${pages.indexOf(page)}` : '',
-      tabs: await Promise.all(pages.map(async (pg, i) => ({
-        id: `tab-${i}`,
-        active: pg === page,
-        url: pg.url(),
-        title: await pg.title().catch(() => '')
-      }))),
-      channel: launchChannel
+      channel: launchChannel,
+      activeTabId: current ? `tab-${pages.indexOf(current)}` : '',
+      tabs: await Promise.all(
+        pages.map(async (pg, i) => ({
+          id: `tab-${i}`,
+          active: pg === current,
+          url: pg.url(),
+          title: await pg.title().catch(() => '')
+        }))
+      )
     };
+  }
+
+  /**
+   * 标签操作。list / switch / close 都不许顺手起浏览器：原来一律先 `ensurePage`，
+   * 于是「点一下面板上的 ×」会先拉起一个 headless 浏览器、再关掉它自己刚建的那一页。
+   * close / switch 认 `tabId`（UI 传的就是标签条上的 id）；已经没有页时按「已经关掉了」返回空表。
+   */
+  async function tabs(args = {}) {
+    const key = resolveSessionKey(args);
+    const action = String(args.action || 'list').toLowerCase();
+    const entry = sessions.get(key);
+
+    if (action === 'new' || action === 'open') {
+      if (!args.url) return listTabs(args);
+      await ensurePage(args);
+      const context = sessions.get(key)?.context || null;
+      if (context) {
+        const page = await context.newPage();
+        await applyViewportToPage(page);
+        attachPageEvents(page);
+        const live = sessions.get(key);
+        if (live) live.page = page;
+        await page.goto(assertBrowserLoadUrl(args.url), {
+          waitUntil: args.waitUntil || 'load',
+          timeout: Number(args.timeoutMs) || 60000
+        });
+      }
+      return listTabs(args);
+    }
+
+    if (action === 'switch') {
+      const pages = livePagesOf(key);
+      const idx = Number(String(args.tabId || '').replace(/^tab-/, ''));
+      if (!Number.isInteger(idx) || !pages[idx]) {
+        return { ok: false, engine: 'playwright', action, error: '未找到标签 ' + String(args.tabId || '') };
+      }
+      if (entry) entry.page = pages[idx];
+      await pages[idx].bringToFront().catch(() => {});
+      return listTabs(args);
+    }
+
+    if (action === 'close') {
+      const pages = livePagesOf(key);
+      const idx = Number(String(args.tabId || '').replace(/^tab-/, ''));
+      const closing = (Number.isInteger(idx) && pages[idx]) || currentPageOf(key);
+      if (!closing) return listTabs(args);
+      await closing.close().catch(() => {});
+      const rest = livePagesOf(key);
+      if (entry) entry.page = rest[0] || null;
+      return listTabs(args);
+    }
+
+    return listTabs(args);
   }
 
   async function downloadStatus(args = {}) {
@@ -2153,6 +2205,7 @@ function createPlaywrightRunner(deps = {}) {
     frames: listFrames,
     waitFor,
     tabs,
+    listTabs,
     downloads: downloadStatus,
     uploadFile,
     observe,
