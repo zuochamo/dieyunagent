@@ -40,6 +40,8 @@ mobile-app/android/keys/
 mobile-app/android/signing.properties
 deploy.local.json
 deploy.packaged.json
+deploy.local.json.bak-*
+deploy.packaged.json.bak-*
 build/deploy-packaged.json
 dieyun-linux-build.local.json
 models/**/*.onnx
